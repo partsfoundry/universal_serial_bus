@@ -6,11 +6,11 @@
 //! endian quadword there.
 
 /// `bmRequestType` bit 7: data flows device to host.
-pub const DEVICE_TO_HOST: u8 = 0x80;
+const DEVICE_TO_HOST: u8 = 0x80;
 /// `bmRequestType` bits 6:5 = 1: a class request (here, HID's).
-pub const CLASS: u8 = 0x20;
+const CLASS: u8 = 0x20;
 /// `bmRequestType` bits 4:0 = 1: addressed to an interface.
-pub const TO_INTERFACE: u8 = 0x01;
+const TO_INTERFACE: u8 = 0x01;
 
 /// `GET_DESCRIPTOR` (USB 2.0 Table 9-4).
 pub const GET_DESCRIPTOR: u8 = 6;

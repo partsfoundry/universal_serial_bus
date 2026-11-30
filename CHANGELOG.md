@@ -6,6 +6,7 @@ sentence beside it.
 ## Unreleased
 
 - First version.
+- The three raw `bmRequestType` bit masks are private. A caller builds a `RequestType` instead.
 - `DescriptorError`, its struct variants, `Speed`, `DeviceDescriptor`, `ConfigurationHeader`
   and `BootKeyboard` are non-exhaustive, so a later release can add a variant or a field without
   breaking a caller.
