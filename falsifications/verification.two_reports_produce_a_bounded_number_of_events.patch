@@ -1,4 +1,4 @@
-Falsifies `usb::verification::two_reports_produce_a_bounded_number_of_events`.
+Falsifies `universal_serial_bus::verification::two_reports_produce_a_bounded_number_of_events`.
 
 The defect: `changes` reports every modifier transition twice, once before the keys and once again
 after the presses, as a debounce. The bound of twenty is the exact maximum (8 modifiers, 6 releases,
@@ -10,7 +10,7 @@ Expected to fail: the harness's `assert!(n <= 20)`.
 diff --git a/src/boot_keyboard.rs b/src/boot_keyboard.rs
 --- a/src/boot_keyboard.rs
 +++ b/src/boot_keyboard.rs
-@@ -359,7 +359,7 @@
+@@ -384,7 +384,7 @@ pub struct KeyChange {
  
  /// How many positions two reports are compared at: eight modifier bits, six release slots and
  /// six press slots. Each position yields at most one change, so this bounds the changes too.
@@ -19,19 +19,19 @@ diff --git a/src/boot_keyboard.rs b/src/boot_keyboard.rs
  
  /// **The changes between two reports, one at a time**, as [`changes`] returns them. It holds the
  /// two reports and one bit for each position that changed, so it borrows nothing, allocates
-@@ -376,6 +376,7 @@
+@@ -401,6 +401,7 @@ pub struct Changes {
  impl Changes {
      /// Whether the key at `position` changed.
      fn has_changed_at(before: &BootReport, after: &BootReport, position: u8) -> bool {
 +        let position = if position >= 20 { position - 20 } else { position };
          if position < 8 {
-             return (before.modifiers ^ after.modifiers) & (1 << position) != 0;
+             return (before.held_modifiers() ^ after.held_modifiers()) & (1 << position) != 0;
          }
-@@ -393,6 +394,7 @@
+@@ -422,6 +423,7 @@ impl Changes {
  
      /// The change at `position`, which [`Changes::has_changed_at`] found changed.
      fn at(&self, position: u8) -> KeyChange {
 +        let position = if position >= 20 { position - 20 } else { position };
          if position < 8 {
-             let action = if self.after.modifiers & (1 << position) != 0 {
+             let action = if self.after.held_modifiers() & (1 << position) != 0 {
                  KeyAction::Press

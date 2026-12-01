@@ -393,21 +393,21 @@ const CHANGE_POSITIONS: u8 = 20;
 pub struct Changes {
     before: BootReport,
     after: BootReport,
+    /// The modifiers the later report holds, from [`BootReport::held_modifiers`].
+    held_after: u8,
     /// One bit for each position still to yield: bits 0 to 7 are the modifier bits, 8 to 13 the
     /// earlier report's slots (releases) and 14 to 19 the later report's (presses).
     pending: u32,
 }
 
 impl Changes {
-    /// Whether the key at `position` changed.
+    /// Whether the key in the slot at `position`, 8 to 19, changed. The modifier positions, 0 to
+    /// 7, come from [`BootReport::held_modifiers`] in [`changes`].
     fn has_changed_at(before: &BootReport, after: &BootReport, position: u8) -> bool {
-        if position < 8 {
-            return (before.held_modifiers() ^ after.held_modifiers()) & (1 << position) != 0;
-        }
         // A key goes up when the earlier report holds it and the later one does not, and down
         // the other way round. Only its first slot counts, so a usage a confused device reports
-        // twice changes once. A modifier usage in a slot is left to the modifier positions above,
-        // so a modifier reported both in byte 0 and in a slot changes once too.
+        // twice changes once. A modifier usage in a slot is left to the modifier positions, so a
+        // modifier reported both in byte 0 and in a slot changes once too.
         let (from, to, slot) = if position < 14 {
             (before, after, usize::from(position - 8))
         } else {
@@ -423,7 +423,7 @@ impl Changes {
     /// The change at `position`, which [`Changes::has_changed_at`] found changed.
     fn at(&self, position: u8) -> KeyChange {
         if position < 8 {
-            let action = if self.after.held_modifiers() & (1 << position) != 0 {
+            let action = if self.held_after & (1 << position) != 0 {
                 KeyAction::Press
             } else {
                 KeyAction::Release
@@ -509,8 +509,9 @@ impl core::iter::FusedIterator for Changes {}
 /// # }
 /// ```
 pub fn changes(before: &BootReport, after: &BootReport) -> Changes {
-    let mut pending = 0;
-    for position in 0..CHANGE_POSITIONS {
+    let held_after = after.held_modifiers();
+    let mut pending = u32::from(before.held_modifiers() ^ held_after);
+    for position in 8..CHANGE_POSITIONS {
         if Changes::has_changed_at(before, after, position) {
             pending |= 1 << position;
         }
@@ -518,6 +519,7 @@ pub fn changes(before: &BootReport, after: &BootReport) -> Changes {
     Changes {
         before: *before,
         after: *after,
+        held_after,
         pending,
     }
 }

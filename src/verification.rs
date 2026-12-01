@@ -247,8 +247,8 @@ fn two_interfaces_are_walked_as_two() {
 /// **Two reports' events come in the promised order and say what changed**: first one event per
 /// modifier that flipped, as usage 0xe0 plus its bit, each pressed when it is now held (its bit
 /// set or its usage in a key slot); then releases, then presses, each a usage other than a
-/// modifier held in exactly one of the two reports, pressed when it is the later one. Together with the bound of twenty this is the whole contract [`changes`]
-/// documents. It does not prove the converse, that every usage which changed produces an event:
+/// modifier held in exactly one of the two reports, pressed when it is the later one. Together
+/// with the bound of twenty this is the whole contract [`changes`] documents. It does not prove the converse, that every usage which changed produces an event:
 /// a usage reported twice in one report produces one event by design, and the unit tests pin it.
 #[kani::proof]
 #[kani::unwind(22)]
@@ -260,7 +260,8 @@ fn two_reports_produce_their_events_in_order() {
     };
     // Each event is checked as it arrives, so no loop runs over the events afterwards. A modifier
     // is held when its bit is set or its usage is in a key slot.
-    let flipped = before.held_modifiers() ^ after.held_modifiers();
+    let held_after = after.held_modifiers();
+    let flipped = before.held_modifiers() ^ held_after;
     let modifier_events = flipped.count_ones() as usize;
     let mut n = 0usize;
     let mut next_bit = 0usize;
@@ -274,11 +275,7 @@ fn two_reports_produce_their_events_in_order() {
             }
             assert!(next_bit < 8, "one event per flipped modifier");
             assert!(
-                (usage, pressed)
-                    == (
-                        0xe0 + next_bit as u8,
-                        after.held_modifiers() & (1 << next_bit) != 0
-                    ),
+                (usage, pressed) == (0xe0 + next_bit as u8, held_after & (1 << next_bit) != 0),
                 "modifiers first"
             );
             next_bit += 1;
