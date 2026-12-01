@@ -618,7 +618,12 @@ fn a_hub_port_step_is_total_and_stays_in_bounds() {
     let reply: [u8; 4] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= reply.len());
-    let read = PortStatus::parse(&reply[..len]);
+    // The status the step decides on: the one it reads, or after the last change bit is cleared,
+    // the one it read before clearing.
+    let decided = match stage {
+        Stage::Clear { status, .. } => Ok(status),
+        _ => PortStatus::parse(&reply[..len]),
+    };
     let result = plan.consume(&reply[..len]);
     let mut reset_asked = false;
     if let Ok(PortProgress::Continue(next)) = result {
@@ -629,7 +634,7 @@ fn a_hub_port_step_is_total_and_stays_in_bounds() {
                 assert!(packet.index == u16::from(port.get()), "to its own port");
                 if packet.request == 3 && packet.value == 4 {
                     reset_asked = true;
-                    let status = read.expect("a reset follows a status read");
+                    let status = decided.expect("a reset follows a status read");
                     assert!(
                         status.is_connected() && status.is_powered(),
                         "reset only a connected, powered port"
