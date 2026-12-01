@@ -1,12 +1,16 @@
-//! **Descriptors: what a device says about itself** (USB 2.0 section 9.6, HID 1.11 section 6.2).
+//! **Descriptors: what a device says about itself** (USB 2.0 section 9.6).
 //!
 //! A descriptor is a run of bytes whose first byte is its own length and whose second is its type.
 //! A configuration descriptor is followed, in one transfer, by every interface and endpoint
 //! descriptor beneath it, concatenated, so reading one is a walk over a linked structure whose
 //! links are lengths **the device chose**. That is the whole hazard: a zero length loops forever,
 //! a length past the end reads past the end, and a walk that trusts either is a driver a cheap
-//! keyboard can crash. [`Descriptors`] checks both before every step, and [`find_boot_keyboard`]
-//! walks with it.
+//! device can crash. [`Descriptors`] checks both before every step, and [`ConfigurationWalk`]
+//! reads each interface and endpoint descriptor it yields and names the interface each endpoint
+//! belongs to. A device class module, such as [`crate::boot_keyboard`], matches its own
+//! interfaces on that walk.
+
+use crate::request::Direction;
 
 /// `bDescriptorType` of a device descriptor.
 pub const DEVICE: u8 = 1;
@@ -28,15 +32,8 @@ pub const INTERFACE_DESCRIPTOR_BYTES: usize = 9;
 /// than lengthening this one, so 7 holds at every speed.
 pub const ENDPOINT_DESCRIPTOR_BYTES: usize = 7;
 
-/// The HID interface class (HID 1.11 section 4.1).
-pub const CLASS_HID: u8 = 3;
-/// The HID boot interface subclass (HID 1.11 section 4.2): the device promises the fixed boot report.
-pub const SUBCLASS_BOOT: u8 = 1;
-/// The boot keyboard protocol (HID 1.11 section 4.3).
-pub const PROTOCOL_KEYBOARD: u8 = 1;
-
 /// **Why a descriptor was refused.** Each names the fact a person at the bench needs, because "the
-/// keyboard does not work" is the report this driver would otherwise produce for all of them.
+/// device does not work" is the report a driver would otherwise produce for all of them.
 ///
 /// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
 /// arm and a pattern on a variant's fields ends in `..`.
@@ -57,23 +54,6 @@ pub enum DescriptorError {
     Malformed {
         /// Byte offset of the bad descriptor within the configuration.
         offset: u16,
-    },
-    /// The configuration has no interface of class 3, subclass 1, protocol 1 at alternate setting
-    /// 0. The device is not a keyboard, is one that does not offer the boot protocol, or offers it
-    /// only at another alternate setting, which `SET_CONFIGURATION` does not select.
-    NoBootKeyboard,
-    /// A boot keyboard interface with no interrupt `IN` endpoint, which no conforming keyboard sends.
-    #[non_exhaustive]
-    NoInterruptIn {
-        /// The interface that had none.
-        interface: u8,
-    },
-    /// The interrupt endpoint's packets are smaller than one eight-byte boot report, so a report
-    /// would arrive in pieces this driver does not reassemble.
-    #[non_exhaustive]
-    PacketTooSmall {
-        /// What the endpoint descriptor declared.
-        maximum_packet_bytes: u16,
     },
     /// The buffer holds fewer bytes than the configuration's `wTotalLength`: the read was cut
     /// short, or the buffer it was read into is too small. Read the configuration again with a
@@ -102,18 +82,6 @@ impl core::fmt::Display for DescriptorError {
                     "malformed descriptor at byte offset {offset} of the configuration"
                 )
             }
-            Self::NoBootKeyboard => f.write_str("no boot keyboard interface in the configuration"),
-            Self::NoInterruptIn { interface } => write!(
-                f,
-                "boot keyboard interface {interface} has no interrupt in endpoint"
-            ),
-            Self::PacketTooSmall {
-                maximum_packet_bytes,
-            } => write!(
-                f,
-                "interrupt endpoint packets of {maximum_packet_bytes} bytes cannot hold an \
-                 eight-byte boot report"
-            ),
             Self::Incomplete {
                 received_bytes,
                 total_length,
@@ -183,8 +151,8 @@ impl DeviceDescriptor {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::DescriptorError;
-    /// use universal_serial_bus::descriptor::DeviceDescriptor;
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::DeviceDescriptor;
     ///
     /// fn main() -> Result<(), DescriptorError> {
     ///     // A USB 2.0 device, vendor 0x0627, product 0x0001, a 64-byte control endpoint.
@@ -239,9 +207,9 @@ const CONTROL_PACKET_SIZE_CODE_BYTES: usize = 8;
 /// # Examples
 ///
 /// ```
-/// use universal_serial_bus::DescriptorError;
-/// use universal_serial_bus::descriptor::{Speed, control_maximum_packet_bytes};
-/// use universal_serial_bus::descriptor::control_packet_size_code;
+/// use universal_serial_bus_host::DescriptorError;
+/// use universal_serial_bus_host::descriptor::{Speed, control_maximum_packet_bytes};
+/// use universal_serial_bus_host::descriptor::control_packet_size_code;
 ///
 /// fn main() -> Result<(), DescriptorError> {
 ///     // The first eight bytes of a full-speed device's descriptor: a 64-byte control endpoint.
@@ -301,7 +269,7 @@ pub enum Speed {
 /// # Examples
 ///
 /// ```
-/// use universal_serial_bus::descriptor::{Speed, control_maximum_packet_bytes};
+/// use universal_serial_bus_host::descriptor::{Speed, control_maximum_packet_bytes};
 ///
 /// assert_eq!(control_maximum_packet_bytes(64, Speed::Full), Some(64));
 /// assert_eq!(control_maximum_packet_bytes(9, Speed::Super), Some(512));
@@ -354,8 +322,8 @@ impl ConfigurationHeader {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::DescriptorError;
-    /// use universal_serial_bus::descriptor::ConfigurationHeader;
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::ConfigurationHeader;
     ///
     /// fn main() -> Result<(), DescriptorError> {
     ///     let header = ConfigurationHeader::parse(&[9, 2, 34, 0, 1, 1, 0, 0xa0, 50])?;
@@ -380,32 +348,230 @@ impl ConfigurationHeader {
     }
 }
 
-/// **A keyboard that speaks the boot protocol, and where its reports arrive.** Everything the
-/// driver needs to configure the device and the host controller's endpoint, and nothing else.
-/// Only [`find_boot_keyboard`] builds one, so every value describes an endpoint a device sent, and
-/// a later release may add a field, so a pattern on it ends in `..`.
+/// **An interface descriptor** (USB 2.0 Table 9-12): one function of the device, its class triple,
+/// and how many endpoints follow it. Only [`InterfaceDescriptor::parse`] and [`ConfigurationWalk`]
+/// build one, and a later release may add a field, so a pattern on it ends in `..`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct BootKeyboard {
-    /// The `bConfigurationValue` to select with `SET_CONFIGURATION`.
-    pub configuration: u8,
-    /// The interface number, for the class requests `SET_PROTOCOL` and `SET_IDLE`.
-    pub interface: u8,
-    /// The interrupt `IN` endpoint's number and direction (`0x81` for endpoint 1 `IN`). The
-    /// specification's reserved bits 6:4 of `bEndpointAddress` are cleared.
-    pub endpoint: u8,
-    /// The endpoint's packet size in bytes (`wMaxPacketSize` bits 10:0); at least 8, or the walk
-    /// refused it.
+pub struct InterfaceDescriptor {
+    /// `bInterfaceNumber`: the interface's number, the `wIndex` of a request addressed to it.
+    pub number: u8,
+    /// `bAlternateSetting`. `SET_CONFIGURATION` selects alternate setting 0 of every interface.
+    pub alternate_setting: u8,
+    /// `bNumEndpoints`: how many endpoint descriptors the device says follow, endpoint 0 not
+    /// counted. A walk reads the endpoints that do follow and does not trust this count.
+    #[doc(alias = "bNumEndpoints")]
+    pub endpoints: u8,
+    /// `bInterfaceClass`, the class code the USB Implementers Forum assigns (3 for a human
+    /// interface device, 8 for mass storage, 9 for a hub).
+    pub class: u8,
+    /// `bInterfaceSubClass`, read with [`InterfaceDescriptor::class`].
+    pub subclass: u8,
+    /// `bInterfaceProtocol`, read with [`InterfaceDescriptor::class`] and
+    /// [`InterfaceDescriptor::subclass`].
+    pub protocol: u8,
+    /// `iInterface`: the index of the string descriptor naming the interface, zero for none.
+    #[doc(alias = "iInterface")]
+    pub string_index: u8,
+}
+
+impl InterfaceDescriptor {
+    /// Parse an interface descriptor, all [`INTERFACE_DESCRIPTOR_BYTES`] of it.
+    ///
+    /// # Errors
+    ///
+    /// [`DescriptorError::Truncated`] when `bytes` holds fewer than [`INTERFACE_DESCRIPTOR_BYTES`]
+    /// bytes, and [`DescriptorError::NotThatDescriptor`] when `bDescriptorType` is not
+    /// [`INTERFACE`] or `bLength` is shorter than the layout.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::InterfaceDescriptor;
+    ///
+    /// fn main() -> Result<(), DescriptorError> {
+    ///     // Interface 0, one endpoint, class 8 (mass storage), subclass 6, protocol 0x50.
+    ///     let interface = InterfaceDescriptor::parse(&[9, 4, 0, 0, 1, 8, 6, 0x50, 0])?;
+    ///     assert_eq!((interface.number, interface.class, interface.endpoints), (0, 8, 1));
+    ///     assert_eq!(InterfaceDescriptor::parse(&[9, 4, 0]), Err(DescriptorError::Truncated));
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn parse(bytes: &[u8]) -> Result<InterfaceDescriptor, DescriptorError> {
+        if bytes.len() < INTERFACE_DESCRIPTOR_BYTES {
+            return Err(DescriptorError::Truncated);
+        }
+        if (bytes[0] as usize) < INTERFACE_DESCRIPTOR_BYTES || bytes[1] != INTERFACE {
+            return Err(DescriptorError::NotThatDescriptor);
+        }
+        Ok(InterfaceDescriptor::from_layout(bytes))
+    }
+
+    /// Read the fields of bytes already checked to hold the layout.
+    fn from_layout(bytes: &[u8]) -> InterfaceDescriptor {
+        InterfaceDescriptor {
+            number: bytes[2],
+            alternate_setting: bytes[3],
+            endpoints: bytes[4],
+            class: bytes[5],
+            subclass: bytes[6],
+            protocol: bytes[7],
+            string_index: bytes[8],
+        }
+    }
+}
+
+/// **How an endpoint moves data**: bits 1:0 of `bmAttributes` (USB 2.0 Table 9-13). The two bits
+/// name all four, so a `match` on it needs no wildcard arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferType {
+    /// Control, as endpoint 0 is.
+    Control,
+    /// Isochronous: a guaranteed rate and no retry.
+    Isochronous,
+    /// Bulk: whatever bandwidth is left, with retry.
+    Bulk,
+    /// Interrupt: a bounded latency, polled at the endpoint's interval.
+    Interrupt,
+}
+
+/// **An endpoint descriptor** (USB 2.0 Table 9-13): where one stream of data enters or leaves the
+/// device. Only [`EndpointDescriptor::parse`] and [`ConfigurationWalk`] build one, and a later
+/// release may add a field, so a pattern on it ends in `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EndpointDescriptor {
+    /// `bEndpointAddress`: the endpoint's number in bits 3:0 and its direction in bit 7 (`0x81`
+    /// for endpoint 1 `IN`). The specification's reserved bits 6:4 are cleared.
+    #[doc(alias = "bEndpointAddress")]
+    pub number_and_direction: u8,
+    /// `bmAttributes` as the device sent it: the transfer type in bits 1:0 and, for an
+    /// isochronous endpoint, its synchronization and usage in bits 5:2.
+    #[doc(alias = "bmAttributes")]
+    pub attributes: u8,
+    /// The packet size in bytes, bits 10:0 of `wMaxPacketSize`. Bits 12:11, the additional
+    /// transactions a high-speed periodic endpoint makes per microframe, are not part of it.
+    #[doc(alias = "wMaxPacketSize")]
     pub maximum_packet_bytes: u16,
-    /// `bInterval` as the device sent it. What it means depends on the speed, which is the host
-    /// controller driver's business.
+    /// `bInterval` as the device sent it. What it means depends on the speed and the transfer
+    /// type, which is the host controller driver's business.
     pub interval: u8,
+}
+
+impl EndpointDescriptor {
+    /// Parse an endpoint descriptor, all [`ENDPOINT_DESCRIPTOR_BYTES`] of it.
+    ///
+    /// # Errors
+    ///
+    /// [`DescriptorError::Truncated`] when `bytes` holds fewer than [`ENDPOINT_DESCRIPTOR_BYTES`]
+    /// bytes, and [`DescriptorError::NotThatDescriptor`] when `bDescriptorType` is not
+    /// [`ENDPOINT`] or `bLength` is shorter than the layout.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::{EndpointDescriptor, TransferType};
+    /// use universal_serial_bus_host::request::Direction;
+    ///
+    /// fn main() -> Result<(), DescriptorError> {
+    ///     // Endpoint 2 `OUT`, bulk, 512 bytes.
+    ///     let endpoint = EndpointDescriptor::parse(&[7, 5, 0x02, 2, 0, 2, 0])?;
+    ///     assert_eq!(endpoint.number(), 2);
+    ///     assert_eq!(endpoint.direction(), Direction::HostToDevice);
+    ///     assert_eq!(endpoint.transfer_type(), TransferType::Bulk);
+    ///     assert_eq!(endpoint.maximum_packet_bytes, 512);
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn parse(bytes: &[u8]) -> Result<EndpointDescriptor, DescriptorError> {
+        if bytes.len() < ENDPOINT_DESCRIPTOR_BYTES {
+            return Err(DescriptorError::Truncated);
+        }
+        if (bytes[0] as usize) < ENDPOINT_DESCRIPTOR_BYTES || bytes[1] != ENDPOINT {
+            return Err(DescriptorError::NotThatDescriptor);
+        }
+        Ok(EndpointDescriptor::from_layout(bytes))
+    }
+
+    /// Read the fields of bytes already checked to hold the layout.
+    fn from_layout(bytes: &[u8]) -> EndpointDescriptor {
+        EndpointDescriptor {
+            number_and_direction: bytes[2] & 0x8f,
+            attributes: bytes[3],
+            maximum_packet_bytes: u16::from_le_bytes([bytes[4], bytes[5]]) & 0x07ff,
+            interval: bytes[6],
+        }
+    }
+
+    /// The endpoint's number, 1 to 15 for an endpoint a descriptor may name (0 is the control
+    /// endpoint, which has no descriptor).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::descriptor::EndpointDescriptor;
+    ///
+    /// # fn main() -> Result<(), universal_serial_bus_host::DescriptorError> {
+    /// assert_eq!(EndpointDescriptor::parse(&[7, 5, 0x83, 3, 8, 0, 10])?.number(), 3);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn number(&self) -> u8 {
+        self.number_and_direction & 0x0f
+    }
+
+    /// Which way the endpoint's data flows: `IN`, device to host, when bit 7 of the address is
+    /// set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::descriptor::EndpointDescriptor;
+    /// use universal_serial_bus_host::request::Direction;
+    ///
+    /// # fn main() -> Result<(), universal_serial_bus_host::DescriptorError> {
+    /// let endpoint = EndpointDescriptor::parse(&[7, 5, 0x81, 3, 8, 0, 10])?;
+    /// assert_eq!(endpoint.direction(), Direction::DeviceToHost);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn direction(&self) -> Direction {
+        if self.number_and_direction & 0x80 != 0 {
+            Direction::DeviceToHost
+        } else {
+            Direction::HostToDevice
+        }
+    }
+
+    /// How the endpoint moves data, from bits 1:0 of its attributes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::descriptor::{EndpointDescriptor, TransferType};
+    ///
+    /// # fn main() -> Result<(), universal_serial_bus_host::DescriptorError> {
+    /// let endpoint = EndpointDescriptor::parse(&[7, 5, 0x81, 3, 8, 0, 10])?;
+    /// assert_eq!(endpoint.transfer_type(), TransferType::Interrupt);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn transfer_type(&self) -> TransferType {
+        match self.attributes & 0x3 {
+            0 => TransferType::Control,
+            1 => TransferType::Isochronous,
+            2 => TransferType::Bulk,
+            _ => TransferType::Interrupt,
+        }
+    }
 }
 
 /// **The descriptors beneath a configuration header, one at a time**: each interface, endpoint,
 /// class and vendor descriptor's bytes, length and type included, in the order the device sent
-/// them. A caller looking for a mouse, a hub or a second interface walks with it, and
-/// [`find_boot_keyboard`] is one such walk.
+/// them. [`ConfigurationWalk`] reads each one it yields by its type; a caller that needs the raw
+/// bytes, a class descriptor's say, walks with this one.
 ///
 /// The walk begins after the configuration header's own `bLength`, so a header longer than nine
 /// bytes skips what the device says it carries. It covers exactly `wTotalLength` bytes: a buffer
@@ -444,8 +610,8 @@ impl<'a> Descriptors<'a> {
     /// A caller looking for something other than a keyboard, here every endpoint address:
     ///
     /// ```
-    /// use universal_serial_bus::DescriptorError;
-    /// use universal_serial_bus::descriptor::{Descriptors, ENDPOINT};
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::{Descriptors, ENDPOINT};
     ///
     /// fn main() -> Result<(), DescriptorError> {
     ///     let configuration = [
@@ -486,8 +652,8 @@ impl<'a> Descriptors<'a> {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::DescriptorError;
-    /// use universal_serial_bus::descriptor::Descriptors;
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::Descriptors;
     ///
     /// fn main() -> Result<(), DescriptorError> {
     ///     let walk = Descriptors::new(&[9, 2, 9, 0, 0, 1, 0, 0x80, 50])?;
@@ -549,117 +715,142 @@ impl<'a> Iterator for Descriptors<'a> {
 
 impl core::iter::FusedIterator for Descriptors<'_> {}
 
-/// **Find the boot keyboard in a configuration**: the first endpoint, in the order the device sent
-/// them, that is interrupt `IN`, numbered above 0, at least eight bytes wide, and beneath an
-/// interface of class 3, subclass 1, protocol 1 at alternate setting 0.
-///
-/// A boot keyboard interface with no such endpoint, or only a narrower one, is passed over for a
-/// later boot keyboard interface that has one, and within one interface a narrow endpoint yields
-/// to a wide one after it. An interface at another alternate setting is not read, since
-/// `SET_CONFIGURATION` selects alternate setting 0. The walk is [`Descriptors`]'. It answers at
-/// the first keyboard endpoint, so a later defect, common in cheap devices, is never read.
-///
-/// # Errors
-///
-/// What [`Descriptors`] refuses (`Truncated`, `NotThatDescriptor`, `Incomplete`, or `Malformed`
-/// before a keyboard endpoint). With none found: [`DescriptorError::PacketTooSmall`] if one was
-/// too narrow, else [`DescriptorError::NoInterruptIn`] if a boot keyboard interface had no
-/// interrupt `IN` endpoint, else [`DescriptorError::NoBootKeyboard`].
-///
-/// # Examples
-///
-/// A boot keyboard's configuration as QEMU's `usb-kbd` reports it, trimmed to what matters:
-/// ```
-/// use universal_serial_bus::DescriptorError;
-/// use universal_serial_bus::descriptor::find_boot_keyboard;
-///
-/// # fn main() -> Result<(), DescriptorError> {
-/// let configuration = [
-///     9, 2, 34, 0, 1, 1, 0, 0xa0, 50, // configuration 1, 34 bytes, one interface
-///     9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0: HID, boot, keyboard, one endpoint
-///     9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, // the HID descriptor, which the walk skips
-///     7, 5, 0x81, 3, 8, 0, 10, // endpoint 1 `IN`, interrupt, 8 bytes, every 10 frames
-/// ];
-/// let keyboard = find_boot_keyboard(&configuration)?;
-/// assert_eq!(keyboard.configuration, 1);
-/// assert_eq!(keyboard.interface, 0);
-/// assert_eq!(keyboard.endpoint, 0x81);
-/// assert_eq!(keyboard.maximum_packet_bytes, 8);
-/// assert_eq!(keyboard.interval, 10);
-/// # Ok(())
-/// # }
-/// ```
-pub fn find_boot_keyboard(configuration: &[u8]) -> Result<BootKeyboard, DescriptorError> {
-    let descriptors = Descriptors::new(configuration)?;
-    let header = descriptors.header();
+/// **One descriptor of a configuration, read by its type**, as [`ConfigurationWalk`] yields it. A
+/// later release may read another type, so a `match` on it ends in a wildcard arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WalkedDescriptor<'a> {
+    /// An interface descriptor. The endpoints that follow, up to the next interface descriptor,
+    /// are this interface's.
+    Interface(InterfaceDescriptor),
+    /// An endpoint descriptor, with the interface it belongs to: the last interface descriptor
+    /// before it.
+    #[non_exhaustive]
+    Endpoint {
+        /// The interface the endpoint belongs to.
+        interface: InterfaceDescriptor,
+        /// The endpoint itself.
+        endpoint: EndpointDescriptor,
+    },
+    /// Any other descriptor, its bytes whole, length and type included: a class descriptor (a
+    /// human interface device's, a hub's), a vendor descriptor, an interface association, a
+    /// `SuperSpeed` endpoint companion. An endpoint descriptor before the first interface belongs
+    /// to no interface, and comes here too.
+    Other(&'a [u8]),
+}
 
-    // The interface currently being read, when it is a boot keyboard: its number. `None` while
-    // the walk is inside some other interface.
-    let mut candidate: Option<u8> = None;
-    // The last boot keyboard interface that ended with no interrupt IN, for the refusal.
-    let mut without_endpoint: Option<u8> = None;
-    // An endpoint refused for its packet size, for the refusal, if nothing better turns up.
-    let mut too_small: Option<u16> = None;
+/// **A configuration, walked one typed descriptor at a time**: the walk of [`Descriptors`], with
+/// each interface and endpoint descriptor read into its fields and each endpoint paired with the
+/// interface it belongs to. A device class module finds its interface on this walk, and a host
+/// that enumerates any device reads every interface and endpoint the device offers from it.
+///
+/// It refuses what [`Descriptors`] refuses, at the same descriptor, and ends there.
+#[derive(Debug, Clone)]
+pub struct ConfigurationWalk<'a> {
+    descriptors: Descriptors<'a>,
+    /// The last interface descriptor the walk read, which owns the endpoints that follow it.
+    interface: Option<InterfaceDescriptor>,
+}
 
-    for d in descriptors {
-        let d = d?;
-        match d[1] {
-            INTERFACE => {
-                if let Some(interface) = candidate {
-                    without_endpoint = Some(interface);
-                }
-                let is_boot_keyboard = d[3] == 0 // alternate setting 0, the one SET_CONFIGURATION selects
-                    && d[5] == CLASS_HID
-                    && d[6] == SUBCLASS_BOOT
-                    && d[7] == PROTOCOL_KEYBOARD;
-                candidate = is_boot_keyboard.then_some(d[2]);
-            }
-            ENDPOINT => {
-                if let Some(interface) = candidate {
-                    let endpoint_number_and_direction = d[2] & 0x8f;
-                    let interrupt = d[3] & 0x3 == 0x3;
-                    let inbound = endpoint_number_and_direction & 0x80 != 0;
-                    let number = endpoint_number_and_direction & 0x0f;
-                    let maximum_packet_bytes = u16::from_le_bytes([d[4], d[5]]) & 0x07ff;
-                    if interrupt && inbound && number != 0 {
-                        if maximum_packet_bytes < crate::boot_keyboard::REPORT_BYTES as u16 {
-                            too_small = Some(maximum_packet_bytes);
-                        } else {
-                            return Ok(BootKeyboard {
-                                configuration: header.value,
-                                interface,
-                                endpoint: endpoint_number_and_direction,
-                                maximum_packet_bytes,
-                                interval: d[6],
-                            });
-                        }
-                    }
-                }
-            }
-            // The HID class descriptor, string and vendor descriptors, interface associations,
-            // `SuperSpeed` companions: none of them changes which endpoint the reports arrive on.
-            _ => {}
-        }
+impl<'a> ConfigurationWalk<'a> {
+    /// Begin a walk over `configuration`, the configuration descriptor as the device sent it,
+    /// all `wTotalLength` bytes of it.
+    ///
+    /// # Errors
+    ///
+    /// What [`Descriptors::new`] refuses: [`DescriptorError::Truncated`],
+    /// [`DescriptorError::NotThatDescriptor`] and [`DescriptorError::Incomplete`]. A malformed
+    /// descriptor beneath the header is yielded as [`DescriptorError::Malformed`] when the walk
+    /// reaches it.
+    ///
+    /// # Examples
+    ///
+    /// Every interface and its endpoints, here a mass-storage stick's:
+    ///
+    /// ```
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::{ConfigurationWalk, TransferType, WalkedDescriptor};
+    ///
+    /// fn main() -> Result<(), DescriptorError> {
+    ///     let configuration = [
+    ///         9, 2, 32, 0, 1, 1, 0, 0x80, 50, // configuration 1, 32 bytes
+    ///         9, 4, 0, 0, 2, 8, 6, 0x50, 0, // interface 0: mass storage, bulk only
+    ///         7, 5, 0x81, 2, 0, 2, 0, // endpoint 1 `IN`, bulk, 512 bytes
+    ///         7, 5, 0x02, 2, 0, 2, 0, // endpoint 2 `OUT`, bulk, 512 bytes
+    ///     ];
+    ///     let mut endpoints = Vec::new();
+    ///     for descriptor in ConfigurationWalk::new(&configuration)? {
+    ///         if let WalkedDescriptor::Endpoint { interface, endpoint, .. } = descriptor? {
+    ///             assert_eq!(endpoint.transfer_type(), TransferType::Bulk);
+    ///             endpoints.push((interface.number, endpoint.number_and_direction));
+    ///         }
+    ///     }
+    ///     assert_eq!(endpoints, [(0, 0x81), (0, 0x02)]);
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn new(configuration: &'a [u8]) -> Result<ConfigurationWalk<'a>, DescriptorError> {
+        Ok(ConfigurationWalk {
+            descriptors: Descriptors::new(configuration)?,
+            interface: None,
+        })
     }
-    if let Some(maximum_packet_bytes) = too_small {
-        return Err(DescriptorError::PacketTooSmall {
-            maximum_packet_bytes,
-        });
-    }
-    match candidate.or(without_endpoint) {
-        Some(interface) => Err(DescriptorError::NoInterruptIn { interface }),
-        None => Err(DescriptorError::NoBootKeyboard),
+
+    /// The configuration's header, which the walk read first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::ConfigurationWalk;
+    ///
+    /// fn main() -> Result<(), DescriptorError> {
+    ///     let walk = ConfigurationWalk::new(&[9, 2, 9, 0, 0, 2, 0, 0x80, 50])?;
+    ///     assert_eq!(walk.header().value, 2);
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn header(&self) -> ConfigurationHeader {
+        self.descriptors.header()
     }
 }
 
+impl<'a> Iterator for ConfigurationWalk<'a> {
+    type Item = Result<WalkedDescriptor<'a>, DescriptorError>;
+
+    fn next(&mut self) -> Option<Result<WalkedDescriptor<'a>, DescriptorError>> {
+        let descriptor = match self.descriptors.next()? {
+            Ok(descriptor) => descriptor,
+            Err(refusal) => return Some(Err(refusal)),
+        };
+        // `Descriptors` yields an interface or endpoint descriptor only when it holds its layout.
+        Some(Ok(match (descriptor[1], self.interface) {
+            (INTERFACE, _) => {
+                let interface = InterfaceDescriptor::from_layout(descriptor);
+                self.interface = Some(interface);
+                WalkedDescriptor::Interface(interface)
+            }
+            (ENDPOINT, Some(interface)) => WalkedDescriptor::Endpoint {
+                interface,
+                endpoint: EndpointDescriptor::from_layout(descriptor),
+            },
+            _ => WalkedDescriptor::Other(descriptor),
+        }))
+    }
+}
+
+impl core::iter::FusedIterator for ConfigurationWalk<'_> {}
+
 #[cfg(test)]
 mod tests {
+    extern crate std;
+    use std::vec::Vec;
+
     use super::*;
 
     /// Each refusal prints one lower-case line with its field, and is a `core::error::Error`.
     #[test]
     fn each_refusal_prints_its_own_line_and_is_an_error() {
-        extern crate std;
         use std::string::ToString;
         let cases = [
             (
@@ -673,20 +864,6 @@ mod tests {
             (
                 DescriptorError::Malformed { offset: 18 },
                 "malformed descriptor at byte offset 18 of the configuration",
-            ),
-            (
-                DescriptorError::NoBootKeyboard,
-                "no boot keyboard interface in the configuration",
-            ),
-            (
-                DescriptorError::NoInterruptIn { interface: 2 },
-                "boot keyboard interface 2 has no interrupt in endpoint",
-            ),
-            (
-                DescriptorError::PacketTooSmall {
-                    maximum_packet_bytes: 4,
-                },
-                "interrupt endpoint packets of 4 bytes cannot hold an eight-byte boot report",
             ),
             (
                 DescriptorError::Incomplete {
@@ -711,152 +888,6 @@ mod tests {
         9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, // HID descriptor
         7, 5, 0x81, 3, 8, 0, 7, // endpoint 1 IN, interrupt, 8 bytes, bInterval 7
     ];
-
-    #[test]
-    fn qemus_keyboard_is_found() {
-        assert_eq!(
-            find_boot_keyboard(&QEMU_USB_KEYBOARD),
-            Ok(BootKeyboard {
-                configuration: 1,
-                interface: 0,
-                endpoint: 0x81,
-                maximum_packet_bytes: 8,
-                interval: 7,
-            })
-        );
-    }
-
-    /// **A composite keyboard**, the common real shape: interface 0 is the boot keyboard, interface
-    /// 1 is a media-key HID interface with no boot subclass, each with its own endpoint. The walk
-    /// must take interface 0's endpoint and not the last one it saw.
-    #[test]
-    fn a_composite_keyboard_answers_its_boot_interface() {
-        let configuration = [
-            9, 2, 59, 0, 2, 1, 0, 0xa0, 50, // configuration, two interfaces
-            9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0: boot keyboard
-            9, 0x21, 0x11, 1, 0, 1, 0x22, 65, 0, //
-            7, 5, 0x81, 3, 8, 0, 10, // endpoint 1 IN
-            9, 4, 1, 0, 1, 3, 0, 0, 0, // interface 1: HID, no boot subclass
-            9, 0x21, 0x11, 1, 0, 1, 0x22, 50, 0, //
-            7, 5, 0x82, 3, 16, 0, 10, // endpoint 2 IN
-        ];
-        let k = find_boot_keyboard(&configuration).unwrap();
-        assert_eq!((k.interface, k.endpoint), (0, 0x81));
-    }
-
-    /// The boot interface second, behind a mouse: the walk keeps looking.
-    #[test]
-    fn a_keyboard_behind_another_interface_is_found() {
-        let configuration = [
-            9, 2, 41, 0, 2, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 1, 3, 1, 2, 0, // interface 0: boot MOUSE (protocol 2)
-            7, 5, 0x81, 3, 4, 0, 10, //
-            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
-            7, 5, 0x82, 3, 8, 0, 10, //
-        ];
-        let k = find_boot_keyboard(&configuration).unwrap();
-        assert_eq!((k.interface, k.endpoint), (1, 0x82));
-    }
-
-    /// A mass-storage stick is not a keyboard, and says so rather than failing somewhere later.
-    #[test]
-    fn a_storage_device_is_refused_as_not_a_keyboard() {
-        let configuration = [
-            9, 2, 32, 0, 1, 1, 0, 0x80, 50, //
-            9, 4, 0, 0, 2, 8, 6, 0x50, 0, // mass storage, SCSI, bulk-only
-            7, 5, 0x81, 2, 0, 2, 0, // bulk IN
-            7, 5, 0x02, 2, 0, 2, 0, // bulk OUT
-        ];
-        assert_eq!(
-            find_boot_keyboard(&configuration),
-            Err(DescriptorError::NoBootKeyboard)
-        );
-    }
-
-    /// An endpoint in the direction `OUT`, host to device, or a bulk one, under a keyboard
-    /// interface is not where reports arrive.
-    #[test]
-    fn only_an_interrupt_in_endpoint_counts() {
-        let configuration = [
-            9, 2, 32, 0, 1, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 2, 3, 1, 1, 0, //
-            7, 5, 0x01, 3, 8, 0, 10, // interrupt OUT (the LED endpoint some keyboards have)
-            7, 5, 0x82, 2, 8, 0, 10, // bulk IN
-        ];
-        assert_eq!(
-            find_boot_keyboard(&configuration),
-            Err(DescriptorError::NoInterruptIn { interface: 0 })
-        );
-    }
-
-    /// Endpoint number 0 is the control endpoint, which no endpoint descriptor may name: an
-    /// interrupt `IN` descriptor claiming it is not where reports arrive.
-    #[test]
-    fn an_endpoint_numbered_zero_is_not_the_report_endpoint() {
-        let mut configuration = QEMU_USB_KEYBOARD;
-        configuration[29] = 0x80; // bEndpointAddress: IN, number 0
-        assert_eq!(
-            find_boot_keyboard(&configuration),
-            Err(DescriptorError::NoInterruptIn { interface: 0 })
-        );
-    }
-
-    /// **A zero length is the infinite loop**, and a length past the end is the overrun. Both stop
-    /// the walk and name the offset.
-    #[test]
-    fn a_zero_or_overlong_length_is_malformed_and_never_loops() {
-        let mut configuration = QEMU_USB_KEYBOARD;
-        configuration[9] = 0; // the interface descriptor's bLength
-        assert_eq!(
-            find_boot_keyboard(&configuration),
-            Err(DescriptorError::Malformed { offset: 9 })
-        );
-        let mut configuration = QEMU_USB_KEYBOARD;
-        configuration[27] = 200; // the endpoint descriptor claims to run far past the end
-        assert_eq!(
-            find_boot_keyboard(&configuration),
-            Err(DescriptorError::Malformed { offset: 27 })
-        );
-    }
-
-    /// A defect after the keyboard was found does not lose the keyboard.
-    #[test]
-    fn a_trailing_defect_after_the_keyboard_is_tolerated() {
-        let mut configuration = [0u8; 36];
-        configuration[..34].copy_from_slice(&QEMU_USB_KEYBOARD);
-        configuration[2] = 36; // wTotalLength covers the junk
-        configuration[34] = 0; // a zero-length descriptor
-        assert!(find_boot_keyboard(&configuration).is_ok());
-    }
-
-    /// A buffer that holds less than `wTotalLength` is refused before the walk, at every length
-    /// from the header to one byte short, and not read as a shorter configuration.
-    #[test]
-    fn a_read_cut_short_is_refused_as_incomplete() {
-        for len in CONFIGURATION_HEADER_BYTES..QEMU_USB_KEYBOARD.len() {
-            assert_eq!(
-                find_boot_keyboard(&QEMU_USB_KEYBOARD[..len]),
-                Err(DescriptorError::Incomplete {
-                    received_bytes: len as u16,
-                    total_length: 34,
-                })
-            );
-        }
-        let mut configuration = QEMU_USB_KEYBOARD;
-        configuration[2] = 0xff;
-        configuration[3] = 0xff;
-        assert_eq!(
-            Descriptors::new(&configuration).err(),
-            Some(DescriptorError::Incomplete {
-                received_bytes: 34,
-                total_length: 0xffff,
-            })
-        );
-        assert_eq!(
-            find_boot_keyboard(&configuration[..4]),
-            Err(DescriptorError::Truncated)
-        );
-    }
 
     /// Bytes past `wTotalLength` are not read: a buffer larger than the configuration walks only
     /// the configuration.
@@ -965,72 +996,6 @@ mod tests {
         );
     }
 
-    /// A boot mouse whose endpoint is big enough for a keyboard report is still a mouse: every
-    /// one of class, subclass and protocol has to match.
-    #[test]
-    fn a_boot_mouse_with_a_wide_endpoint_is_passed_over() {
-        let configuration = [
-            9, 2, 41, 0, 2, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 1, 3, 1, 2, 0, // interface 0: boot mouse
-            7, 5, 0x81, 3, 8, 0, 10, // 8 bytes, as wide as a keyboard report
-            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
-            7, 5, 0x82, 3, 8, 0, 10, //
-        ];
-        let k = find_boot_keyboard(&configuration).unwrap();
-        assert_eq!((k.interface, k.endpoint), (1, 0x82));
-    }
-
-    /// A descriptor of type interface or endpoint too short for its layout is refused with its
-    /// offset: skipping it would leave the previous interface open and hand the next interface's
-    /// endpoint to it. A two-byte vendor descriptor is well formed and skipped.
-    #[test]
-    fn a_short_interface_or_endpoint_is_malformed_and_two_bytes_is_enough() {
-        let configuration = [
-            9, 2, 27, 0, 1, 1, 0, 0xa0, 50, //
-            2, 0xff, // a vendor descriptor of length and type alone
-            9, 4, 0, 0, 1, 3, 1, 1, 0, // the boot keyboard
-            7, 5, 0x82, 3, 8, 0, 10, //
-        ];
-        let k = find_boot_keyboard(&configuration).unwrap();
-        assert_eq!((k.interface, k.endpoint), (0, 0x82));
-
-        let short_interface = [
-            9, 2, 29, 0, 2, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 0, 3, 1, 1, 0, // boot keyboard with no endpoint
-            4, 4, 1, 0, // an interface cut short
-            7, 5, 0x82, 3, 8, 0, 10, //
-        ];
-        assert_eq!(
-            find_boot_keyboard(&short_interface),
-            Err(DescriptorError::Malformed { offset: 18 })
-        );
-        let short_endpoint = [
-            9, 2, 22, 0, 1, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 1, 3, 1, 1, 0, //
-            4, 5, 0x81, 3, // an endpoint cut short
-        ];
-        assert_eq!(
-            find_boot_keyboard(&short_endpoint),
-            Err(DescriptorError::Malformed { offset: 18 })
-        );
-    }
-
-    /// A boot interface with no endpoint, then a non-boot HID interface with one: the walk
-    /// refuses with the boot interface's number, and does not take the other's endpoint.
-    #[test]
-    fn a_boot_interface_without_an_endpoint_is_refused_by_number() {
-        let configuration = [
-            9, 2, 34, 0, 2, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 0, 3, 1, 1, 0, // interface 0: boot keyboard, zero endpoints
-            9, 4, 1, 0, 1, 3, 0, 0, 0, // interface 1: HID, not boot
-            7, 5, 0x82, 3, 8, 0, 10, //
-        ];
-        assert_eq!(
-            find_boot_keyboard(&configuration),
-            Err(DescriptorError::NoInterruptIn { interface: 0 })
-        );
-    }
-
     /// The walk yields each descriptor whole, in order, then ends; a caller can look for any
     /// interface with it.
     #[test]
@@ -1086,14 +1051,6 @@ mod tests {
         );
     }
 
-    /// The reserved bits of `bEndpointAddress` do not reach the caller.
-    #[test]
-    fn the_endpoint_carries_only_its_number_and_direction() {
-        let mut configuration = QEMU_USB_KEYBOARD;
-        configuration[29] = 0xf1;
-        assert_eq!(find_boot_keyboard(&configuration).unwrap().endpoint, 0x81);
-    }
-
     /// Each speed allows only its own sizes: a low-speed keyboard that declares 64, or a
     /// high-speed one that declares 8, is refused.
     #[test]
@@ -1112,64 +1069,6 @@ mod tests {
         assert_eq!(control_maximum_packet_bytes(9, Speed::Full), None);
         assert_eq!(control_maximum_packet_bytes(0, Speed::Full), None);
         assert_eq!(control_maximum_packet_bytes(64, Speed::Super), None);
-    }
-
-    /// A boot keyboard interface whose only interrupt `IN` endpoint is too narrow, or which has
-    /// none, is passed over for a later boot keyboard interface that has a wide one.
-    #[test]
-    fn a_boot_interface_without_a_usable_endpoint_falls_through_to_the_next() {
-        let narrow_first = [
-            9, 2, 41, 0, 2, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0: boot keyboard
-            7, 5, 0x81, 3, 4, 0, 10, // four bytes, too narrow for a report
-            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
-            7, 5, 0x82, 3, 8, 0, 10, //
-        ];
-        let k = find_boot_keyboard(&narrow_first).unwrap();
-        assert_eq!((k.interface, k.endpoint), (1, 0x82));
-
-        let none_first = [
-            9, 2, 34, 0, 2, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 0, 3, 1, 1, 0, // interface 0: boot keyboard, no endpoint
-            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
-            7, 5, 0x82, 3, 8, 0, 10, //
-        ];
-        let k = find_boot_keyboard(&none_first).unwrap();
-        assert_eq!((k.interface, k.endpoint), (1, 0x82));
-    }
-
-    /// Within one interface, a narrow interrupt `IN` endpoint before a wide one yields to the wide
-    /// one: the answer is the first endpoint that can carry a report, not the first endpoint.
-    #[test]
-    fn a_narrow_endpoint_yields_to_a_wide_one_in_the_same_interface() {
-        let configuration = [
-            9, 2, 32, 0, 1, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 2, 3, 1, 1, 0, //
-            7, 5, 0x81, 3, 4, 0, 10, // four bytes
-            7, 5, 0x82, 3, 8, 0, 10, // eight bytes
-        ];
-        let k = find_boot_keyboard(&configuration).unwrap();
-        assert_eq!(
-            (k.interface, k.endpoint, k.maximum_packet_bytes),
-            (0, 0x82, 8)
-        );
-    }
-
-    /// A boot keyboard offered only at alternate setting 1 is not found: `SET_CONFIGURATION`
-    /// selects alternate setting 0, and there the interface is something else.
-    #[test]
-    fn a_keyboard_only_at_another_alternate_setting_is_not_found() {
-        let configuration = [
-            9, 2, 41, 0, 1, 1, 0, 0xa0, 50, //
-            9, 4, 0, 0, 1, 3, 0, 0, 0, // interface 0, alternate setting 0: HID, not boot
-            7, 5, 0x81, 3, 8, 0, 10, //
-            9, 4, 0, 1, 1, 3, 1, 1, 0, // interface 0, alternate setting 1: boot keyboard
-            7, 5, 0x81, 3, 8, 0, 10, //
-        ];
-        assert_eq!(
-            find_boot_keyboard(&configuration),
-            Err(DescriptorError::NoBootKeyboard)
-        );
     }
 
     /// The first eight bytes of a device descriptor carry the control packet size code, read
@@ -1199,16 +1098,142 @@ mod tests {
         );
     }
 
-    /// A keyboard whose endpoint cannot carry one report in a packet is refused by name.
+    /// The typed walk reads QEMU's keyboard as an interface, a class descriptor it does not
+    /// read, and an endpoint paired with the interface.
     #[test]
-    fn an_endpoint_smaller_than_a_report_is_refused() {
-        let mut configuration = QEMU_USB_KEYBOARD;
-        configuration[31] = 4; // wMaxPacketSize
+    fn the_typed_walk_reads_each_interface_and_endpoint() {
+        let walked: Vec<WalkedDescriptor<'_>> = ConfigurationWalk::new(&QEMU_USB_KEYBOARD)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let interface = InterfaceDescriptor {
+            number: 0,
+            alternate_setting: 0,
+            endpoints: 1,
+            class: 3,
+            subclass: 1,
+            protocol: 1,
+            string_index: 0,
+        };
         assert_eq!(
-            find_boot_keyboard(&configuration),
-            Err(DescriptorError::PacketTooSmall {
-                maximum_packet_bytes: 4
+            walked,
+            [
+                WalkedDescriptor::Interface(interface),
+                WalkedDescriptor::Other(&QEMU_USB_KEYBOARD[18..27]),
+                WalkedDescriptor::Endpoint {
+                    interface,
+                    endpoint: EndpointDescriptor {
+                        number_and_direction: 0x81,
+                        attributes: 3,
+                        maximum_packet_bytes: 8,
+                        interval: 7,
+                    },
+                },
+            ]
+        );
+    }
+
+    /// Each endpoint belongs to the last interface before it, and an endpoint before any
+    /// interface belongs to none and is yielded whole as another descriptor.
+    #[test]
+    fn each_endpoint_is_paired_with_the_interface_before_it() {
+        let configuration = [
+            9, 2, 48, 0, 2, 1, 0, 0x80, 50, //
+            7, 5, 0x83, 3, 8, 0, 10, // an endpoint before any interface
+            9, 4, 0, 0, 1, 8, 6, 0x50, 0, // interface 0
+            7, 5, 0x81, 2, 0, 2, 0, //
+            9, 4, 1, 0, 1, 3, 0, 0, 0, // interface 1
+            7, 5, 0x82, 3, 16, 0, 10, //
+        ];
+        let mut pairs = Vec::new();
+        let mut others = 0;
+        for descriptor in ConfigurationWalk::new(&configuration).unwrap() {
+            match descriptor.unwrap() {
+                WalkedDescriptor::Endpoint {
+                    interface,
+                    endpoint,
+                } => pairs.push((interface.number, endpoint.number_and_direction)),
+                WalkedDescriptor::Other(bytes) => {
+                    assert_eq!(bytes, &configuration[9..16]);
+                    others += 1;
+                }
+                WalkedDescriptor::Interface(_) => {}
+            }
+        }
+        assert_eq!(pairs, [(0, 0x81), (1, 0x82)]);
+        assert_eq!(others, 1);
+    }
+
+    /// The typed walk refuses what the raw walk refuses, at the same offset, and then ends.
+    #[test]
+    fn the_typed_walk_refuses_as_the_raw_walk_does() {
+        let mut configuration = QEMU_USB_KEYBOARD;
+        configuration[27] = 200;
+        let mut walk = ConfigurationWalk::new(&configuration).unwrap();
+        assert!(matches!(
+            walk.next(),
+            Some(Ok(WalkedDescriptor::Interface(_)))
+        ));
+        assert!(matches!(walk.next(), Some(Ok(WalkedDescriptor::Other(_)))));
+        assert_eq!(
+            walk.next(),
+            Some(Err(DescriptorError::Malformed { offset: 27 }))
+        );
+        assert_eq!(walk.next(), None);
+        assert_eq!(walk.header().value, 1);
+        configuration[3] = 1;
+        assert_eq!(
+            ConfigurationWalk::new(&configuration).err(),
+            Some(DescriptorError::Incomplete {
+                received_bytes: 34,
+                total_length: 0x122,
             })
         );
+    }
+
+    /// The interface and endpoint parsers refuse a short buffer, a wrong type and a short
+    /// length, and the endpoint's fields drop the bits that are not theirs.
+    #[test]
+    fn the_interface_and_endpoint_parsers_refuse_and_mask() {
+        assert_eq!(
+            InterfaceDescriptor::parse(&[9, 4, 0, 0, 1, 3, 1, 1]),
+            Err(DescriptorError::Truncated)
+        );
+        assert_eq!(
+            InterfaceDescriptor::parse(&[9, 5, 0, 0, 1, 3, 1, 1, 0]),
+            Err(DescriptorError::NotThatDescriptor)
+        );
+        assert_eq!(
+            InterfaceDescriptor::parse(&[8, 4, 0, 0, 1, 3, 1, 1, 0]),
+            Err(DescriptorError::NotThatDescriptor)
+        );
+        assert_eq!(
+            EndpointDescriptor::parse(&[7, 5, 0x81, 3, 8, 0]),
+            Err(DescriptorError::Truncated)
+        );
+        assert_eq!(
+            EndpointDescriptor::parse(&[7, 4, 0x81, 3, 8, 0, 10]),
+            Err(DescriptorError::NotThatDescriptor)
+        );
+        assert_eq!(
+            EndpointDescriptor::parse(&[6, 5, 0x81, 3, 8, 0, 10]),
+            Err(DescriptorError::NotThatDescriptor)
+        );
+        let endpoint = EndpointDescriptor::parse(&[7, 5, 0xf1, 0x0d, 0x00, 0x1c, 1]).unwrap();
+        assert_eq!(endpoint.number_and_direction, 0x81);
+        assert_eq!(endpoint.number(), 1);
+        assert_eq!(endpoint.direction(), Direction::DeviceToHost);
+        assert_eq!(endpoint.transfer_type(), TransferType::Isochronous);
+        assert_eq!(endpoint.maximum_packet_bytes, 0x400);
+        for (attributes, transfer_type) in [
+            (0, TransferType::Control),
+            (1, TransferType::Isochronous),
+            (2, TransferType::Bulk),
+            (3, TransferType::Interrupt),
+        ] {
+            let endpoint = EndpointDescriptor::parse(&[7, 5, 0x01, attributes, 8, 0, 0]).unwrap();
+            assert_eq!(endpoint.transfer_type(), transfer_type);
+            assert_eq!(endpoint.direction(), Direction::HostToDevice);
+        }
     }
 }

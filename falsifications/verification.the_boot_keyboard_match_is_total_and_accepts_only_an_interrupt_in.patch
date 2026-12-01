@@ -1,0 +1,19 @@
+Falsifies `universal_serial_bus_host::verification::the_boot_keyboard_match_is_total_and_accepts_only_an_interrupt_in`.
+
+The defect: the endpoint filter stops checking the direction, so an interrupt OUT endpoint (the LED
+endpoint some keyboards carry) is returned as the keyboard's input endpoint.
+
+Expected to fail: the harness's `assert!(k.endpoint & 0x80 != 0, "an IN endpoint")`.
+
+diff --git a/src/boot_keyboard.rs b/src/boot_keyboard.rs
+index be7508e..36673fb 100644
+--- a/src/boot_keyboard.rs
++++ b/src/boot_keyboard.rs
+@@ -216,7 +216,6 @@ pub fn find_boot_keyboard(configuration: &[u8]) -> Result<BootKeyboard, BootKeyb
+                 ..
+             } if is_boot_keyboard(&interface)
+                 && endpoint.transfer_type() == TransferType::Interrupt
+-                && endpoint.direction() == Direction::DeviceToHost
+                 && endpoint.number() != 0 =>
+             {
+                 if endpoint.maximum_packet_bytes < REPORT_BYTES as u16 {

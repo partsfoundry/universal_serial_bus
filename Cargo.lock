@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "universal_serial_bus"
+name = "universal_serial_bus_host"
 version = "0.1.0"

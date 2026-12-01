@@ -1,5 +1,11 @@
-//! **The boot keyboard report, and what changed between two of them** (HID 1.11 Appendix B.1,
-//! HID Usage Tables 1.5 section 10).
+//! **The boot keyboard, the first device class module** (Human Interface Device (HID) class
+//! definition 1.11 sections 4 and 7.2 and Appendix B.1, HID Usage Tables 1.5 section 10).
+//!
+//! A boot keyboard is an interface of class 3 (human interface device), subclass 1 (boot) and
+//! protocol 1 (keyboard). This module holds everything that is about that class and not about USB
+//! chapter 9: [`find_boot_keyboard`] matches the interface on the chapter 9
+//! [`ConfigurationWalk`], [`set_boot_protocol`] and [`set_idle_forever`] build the two class
+//! requests a host sends it, and [`BootReport`] and [`changes`] read what it sends back.
 //!
 //! A boot keyboard does not send key events. It sends its **state**: eight bytes, the modifier
 //! keys as a bitmap in byte 0, a reserved byte, then up to six usage ids for the other keys held
@@ -30,6 +36,270 @@
 //! A test, `the_table_matches_its_linux_cross_check`, records a comparison with Linux's
 //! `hid_keyboard[]` and fails when the table changes, so a changed row reruns it. The test's
 //! comment gives the revision and the result. The crate copies no Linux driver text.
+
+use crate::descriptor::{
+    ConfigurationWalk, DescriptorError, InterfaceDescriptor, TransferType, WalkedDescriptor,
+};
+use crate::request::{Direction, Recipient, RequestKind, RequestType, SetupPacket};
+
+/// The human interface device interface class (HID 1.11 section 4.1).
+#[doc(alias = "HID")]
+pub const CLASS_HUMAN_INTERFACE_DEVICE: u8 = 3;
+/// The boot interface subclass (HID 1.11 section 4.2): the device promises the fixed boot report.
+pub const SUBCLASS_BOOT: u8 = 1;
+/// The boot keyboard protocol (HID 1.11 section 4.3).
+pub const PROTOCOL_KEYBOARD: u8 = 1;
+
+/// The class request `SET_IDLE` (HID 1.11 section 7.2.4).
+pub const SET_IDLE: u8 = 0x0a;
+/// The class request `SET_PROTOCOL` (HID 1.11 section 7.2.6).
+pub const SET_PROTOCOL: u8 = 0x0b;
+/// `SET_PROTOCOL`'s value for the boot protocol (report protocol is 1).
+pub const BOOT_PROTOCOL: u16 = 0;
+
+/// **Why no boot keyboard was found.** Each names the fact a person at the bench needs, because "the
+/// keyboard does not work" is the report a driver would otherwise produce for all of them.
+///
+/// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
+/// arm and a pattern on a variant's fields ends in `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BootKeyboardError {
+    /// The configuration itself was refused, before a keyboard endpoint was found.
+    Descriptor(DescriptorError),
+    /// The configuration has no interface of class 3, subclass 1, protocol 1 at alternate setting
+    /// 0. The device is not a keyboard, is one that does not offer the boot protocol, or offers it
+    /// only at another alternate setting, which `SET_CONFIGURATION` does not select.
+    NoBootKeyboard,
+    /// A boot keyboard interface with no interrupt `IN` endpoint, which no conforming keyboard sends.
+    #[non_exhaustive]
+    NoInterruptIn {
+        /// The interface that had none.
+        interface: u8,
+    },
+    /// The interrupt endpoint's packets are smaller than one eight-byte boot report, so a report
+    /// would arrive in pieces this driver does not reassemble.
+    #[non_exhaustive]
+    PacketTooSmall {
+        /// What the endpoint descriptor declared.
+        maximum_packet_bytes: u16,
+    },
+}
+
+impl From<DescriptorError> for BootKeyboardError {
+    /// The configuration's own refusal, as [`BootKeyboardError::Descriptor`].
+    fn from(refusal: DescriptorError) -> BootKeyboardError {
+        BootKeyboardError::Descriptor(refusal)
+    }
+}
+
+/// One line in lower case with no closing period, naming the field a variant carries, so a caller
+/// can print the refusal on its own or after its own context. A refused configuration prints as
+/// its [`DescriptorError`] does.
+impl core::fmt::Display for BootKeyboardError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Descriptor(refusal) => refusal.fmt(f),
+            Self::NoBootKeyboard => f.write_str("no boot keyboard interface in the configuration"),
+            Self::NoInterruptIn { interface } => write!(
+                f,
+                "boot keyboard interface {interface} has no interrupt in endpoint"
+            ),
+            Self::PacketTooSmall {
+                maximum_packet_bytes,
+            } => write!(
+                f,
+                "interrupt endpoint packets of {maximum_packet_bytes} bytes cannot hold an \
+                 eight-byte boot report"
+            ),
+        }
+    }
+}
+
+/// A refused configuration prints as its own refusal, so `source` is `None` for every variant
+/// and the message is not printed twice.
+impl core::error::Error for BootKeyboardError {}
+
+/// **A keyboard that speaks the boot protocol, and where its reports arrive.** Everything the
+/// driver needs to configure the device and the host controller's endpoint, and nothing else.
+/// Only [`find_boot_keyboard`] builds one, so every value describes an endpoint a device sent, and
+/// a later release may add a field, so a pattern on it ends in `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BootKeyboard {
+    /// The `bConfigurationValue` to select with `SET_CONFIGURATION`.
+    pub configuration: u8,
+    /// The interface number, for the class requests `SET_PROTOCOL` and `SET_IDLE`.
+    pub interface: u8,
+    /// The interrupt `IN` endpoint's number and direction (`0x81` for endpoint 1 `IN`). The
+    /// specification's reserved bits 6:4 of `bEndpointAddress` are cleared.
+    pub endpoint: u8,
+    /// The endpoint's packet size in bytes (`wMaxPacketSize` bits 10:0); at least 8, or the walk
+    /// refused it.
+    pub maximum_packet_bytes: u16,
+    /// `bInterval` as the device sent it. What it means depends on the speed, which is the host
+    /// controller driver's business.
+    pub interval: u8,
+}
+
+/// Whether `interface` is a boot keyboard at alternate setting 0, the one `SET_CONFIGURATION`
+/// selects.
+fn is_boot_keyboard(interface: &InterfaceDescriptor) -> bool {
+    interface.alternate_setting == 0
+        && interface.class == CLASS_HUMAN_INTERFACE_DEVICE
+        && interface.subclass == SUBCLASS_BOOT
+        && interface.protocol == PROTOCOL_KEYBOARD
+}
+
+/// **Find the boot keyboard in a configuration**: the first endpoint, in the order the device sent
+/// them, that is interrupt `IN`, numbered above 0, at least eight bytes wide, and beneath an
+/// interface of class 3, subclass 1, protocol 1 at alternate setting 0.
+///
+/// A boot keyboard interface with no such endpoint, or only a narrower one, is passed over for a
+/// later boot keyboard interface that has one, and within one interface a narrow endpoint yields
+/// to a wide one after it. An interface at another alternate setting is not read, since
+/// `SET_CONFIGURATION` selects alternate setting 0. The walk is [`ConfigurationWalk`], which
+/// pairs each endpoint with its interface. It answers at the first keyboard endpoint, so a later
+/// defect, common in cheap devices, is never read.
+///
+/// # Errors
+///
+/// [`BootKeyboardError::Descriptor`] for what [`ConfigurationWalk`] refuses (`Truncated`,
+/// `NotThatDescriptor`, `Incomplete`, or `Malformed` before a keyboard endpoint). With none found:
+/// [`BootKeyboardError::PacketTooSmall`] if one was too narrow, else
+/// [`BootKeyboardError::NoInterruptIn`] if a boot keyboard interface had no interrupt `IN`
+/// endpoint, else [`BootKeyboardError::NoBootKeyboard`].
+///
+/// # Examples
+///
+/// A boot keyboard's configuration as QEMU's `usb-kbd` reports it, trimmed to what matters:
+/// ```
+/// use universal_serial_bus_host::boot_keyboard::{BootKeyboardError, find_boot_keyboard};
+///
+/// # fn main() -> Result<(), BootKeyboardError> {
+/// let configuration = [
+///     9, 2, 34, 0, 1, 1, 0, 0xa0, 50, // configuration 1, 34 bytes, one interface
+///     9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0: HID, boot, keyboard, one endpoint
+///     9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, // the HID descriptor, which the walk skips
+///     7, 5, 0x81, 3, 8, 0, 10, // endpoint 1 `IN`, interrupt, 8 bytes, every 10 frames
+/// ];
+/// let keyboard = find_boot_keyboard(&configuration)?;
+/// assert_eq!((keyboard.configuration, keyboard.interface, keyboard.endpoint), (1, 0, 0x81));
+/// assert_eq!((keyboard.maximum_packet_bytes, keyboard.interval), (8, 10));
+/// # Ok(())
+/// # }
+/// ```
+pub fn find_boot_keyboard(configuration: &[u8]) -> Result<BootKeyboard, BootKeyboardError> {
+    let walk = ConfigurationWalk::new(configuration)?;
+    let header = walk.header();
+
+    // The interface currently being read, when it is a boot keyboard: its number. `None` while
+    // the walk is inside some other interface.
+    let mut candidate: Option<u8> = None;
+    // The last boot keyboard interface that ended with no interrupt IN, for the refusal.
+    let mut without_endpoint: Option<u8> = None;
+    // An endpoint refused for its packet size, for the refusal, if nothing better turns up.
+    let mut too_small: Option<u16> = None;
+
+    for descriptor in walk {
+        match descriptor? {
+            WalkedDescriptor::Interface(interface) => {
+                if let Some(number) = candidate {
+                    without_endpoint = Some(number);
+                }
+                candidate = is_boot_keyboard(&interface).then_some(interface.number);
+            }
+            // An interrupt `IN` endpoint, numbered above 0, of a boot keyboard interface.
+            WalkedDescriptor::Endpoint {
+                interface,
+                endpoint,
+                ..
+            } if is_boot_keyboard(&interface)
+                && endpoint.transfer_type() == TransferType::Interrupt
+                && endpoint.direction() == Direction::DeviceToHost
+                && endpoint.number() != 0 =>
+            {
+                if endpoint.maximum_packet_bytes < REPORT_BYTES as u16 {
+                    too_small = Some(endpoint.maximum_packet_bytes);
+                } else {
+                    return Ok(BootKeyboard {
+                        configuration: header.value,
+                        interface: interface.number,
+                        endpoint: endpoint.number_and_direction,
+                        maximum_packet_bytes: endpoint.maximum_packet_bytes,
+                        interval: endpoint.interval,
+                    });
+                }
+            }
+            // Any other endpoint, the HID class descriptor, string and vendor descriptors,
+            // interface associations, `SuperSpeed` companions: none of them changes which endpoint
+            // the reports arrive on.
+            _ => {}
+        }
+    }
+    if let Some(maximum_packet_bytes) = too_small {
+        return Err(BootKeyboardError::PacketTooSmall {
+            maximum_packet_bytes,
+        });
+    }
+    match candidate.or(without_endpoint) {
+        Some(interface) => Err(BootKeyboardError::NoInterruptIn { interface }),
+        None => Err(BootKeyboardError::NoBootKeyboard),
+    }
+}
+
+/// The `bmRequestType` of both class requests: host to device, class, to an interface.
+const TO_INTERFACE: RequestType = RequestType::new(
+    Direction::HostToDevice,
+    RequestKind::Class,
+    Recipient::Interface,
+);
+
+/// **`SET_PROTOCOL` to the boot protocol, on `interface`.** HID 1.11 section 7.2.6 says a host
+/// should send it rather than assume the protocol, because every device starts in report
+/// protocol. Some keyboards stall it and send boot reports anyway, so a host may go on after a
+/// stall here; whether it does is the host's choice, and this crate only builds the packet.
+///
+/// # Examples
+///
+/// ```
+/// use universal_serial_bus_host::boot_keyboard::set_boot_protocol;
+///
+/// assert_eq!(set_boot_protocol(0).to_le_bytes(), [0x21, 0x0b, 0, 0, 0, 0, 0, 0]);
+/// ```
+pub const fn set_boot_protocol(interface: u8) -> SetupPacket {
+    SetupPacket {
+        request_type: TO_INTERFACE,
+        request: SET_PROTOCOL,
+        value: BOOT_PROTOCOL,
+        index: interface as u16,
+        length: 0,
+    }
+}
+
+/// **`SET_IDLE` with a duration of zero on `interface`**, for every report (report id 0): the
+/// device reports only when something changes. HID 1.11 section 7.2.4 calls a duration of zero
+/// indefinite, and recommends that a keyboard start at 500 milliseconds, so a device left at
+/// its default resends its unchanged report every 500 milliseconds while a key is held. A host
+/// that times key repeat itself (Appendix F.4) gains nothing from those reports: [`changes`]
+/// finds no change in them. This request stops them.
+///
+/// # Examples
+///
+/// ```
+/// use universal_serial_bus_host::boot_keyboard::set_idle_forever;
+///
+/// assert_eq!(set_idle_forever(1).to_le_bytes(), [0x21, 0x0a, 0, 0, 1, 0, 0, 0]);
+/// ```
+pub const fn set_idle_forever(interface: u8) -> SetupPacket {
+    SetupPacket {
+        request_type: TO_INTERFACE,
+        request: SET_IDLE,
+        value: 0,
+        index: interface as u16,
+        length: 0,
+    }
+}
 
 /// How many bytes a boot report holds.
 pub const REPORT_BYTES: usize = 8;
@@ -90,7 +360,7 @@ impl BootReport {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::boot_keyboard::{BootReport, ERROR_ROLL_OVER};
+    /// use universal_serial_bus_host::boot_keyboard::{BootReport, ERROR_ROLL_OVER};
     ///
     /// # fn main() {
     /// #     assert!(example().is_some());
@@ -122,7 +392,7 @@ impl BootReport {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::boot_keyboard::BootReport;
+    /// use universal_serial_bus_host::boot_keyboard::BootReport;
     ///
     /// # fn main() {
     /// #     assert!(example().is_some());
@@ -145,7 +415,7 @@ impl BootReport {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::boot_keyboard::BootReport;
+    /// use universal_serial_bus_host::boot_keyboard::BootReport;
     ///
     /// assert_eq!(BootReport::new(0x22, [0; 6]).map(|r| r.modifiers()), Some(0x22)); // both shifts
     /// ```
@@ -159,7 +429,7 @@ impl BootReport {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::boot_keyboard::BootReport;
+    /// use universal_serial_bus_host::boot_keyboard::BootReport;
     ///
     /// assert_eq!(BootReport::RELEASED.keys(), [0; 6]);
     /// ```
@@ -204,7 +474,7 @@ fn modifier_bit(usage: u8) -> Option<u8> {
 /// # Examples
 ///
 /// ```
-/// use universal_serial_bus::boot_keyboard::evdev_code;
+/// use universal_serial_bus_host::boot_keyboard::evdev_code;
 ///
 /// assert_eq!(evdev_code(0x04), Some(30)); // a is KEY_A
 /// assert_eq!(evdev_code(0x74), None); // Execute
@@ -492,7 +762,7 @@ impl core::iter::FusedIterator for Changes {}
 /// Shift and `h` arrive together in one report, so the shift press comes first:
 ///
 /// ```
-/// use universal_serial_bus::boot_keyboard::{BootReport, KeyAction, changes, evdev_code};
+/// use universal_serial_bus_host::boot_keyboard::{BootReport, KeyAction, changes, evdev_code};
 ///
 /// # fn main() {
 /// #     assert!(example().is_some());
@@ -530,7 +800,350 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
+    use crate::descriptor::{CONFIGURATION_HEADER_BYTES, Descriptors};
 
+    /// QEMU's `usb-kbd` configuration, as the device sends it.
+    const QEMU_USB_KEYBOARD: [u8; 34] = [
+        9, 2, 34, 0, 1, 1, 6, 0xa0, 50, // configuration
+        9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0, HID boot keyboard
+        9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, // HID descriptor
+        7, 5, 0x81, 3, 8, 0, 7, // endpoint 1 IN, interrupt, 8 bytes, bInterval 7
+    ];
+
+    #[test]
+    fn the_class_requests_are_sent_to_the_interface() {
+        assert_eq!(
+            set_boot_protocol(2).to_u64().to_le_bytes(),
+            [0x21, 0x0b, 0, 0, 2, 0, 0, 0]
+        );
+        assert_eq!(
+            set_idle_forever(0).to_u64().to_le_bytes(),
+            [0x21, 0x0a, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn the_refusals_name_their_fact() {
+        use std::string::ToString;
+        assert_eq!(
+            BootKeyboardError::from(DescriptorError::Truncated).to_string(),
+            DescriptorError::Truncated.to_string()
+        );
+        assert_eq!(
+            BootKeyboardError::NoBootKeyboard.to_string(),
+            "no boot keyboard interface in the configuration"
+        );
+        assert_eq!(
+            BootKeyboardError::NoInterruptIn { interface: 2 }.to_string(),
+            "boot keyboard interface 2 has no interrupt in endpoint"
+        );
+        assert_eq!(
+            BootKeyboardError::PacketTooSmall {
+                maximum_packet_bytes: 4
+            }
+            .to_string(),
+            "interrupt endpoint packets of 4 bytes cannot hold an eight-byte boot report"
+        );
+    }
+
+    #[test]
+    fn qemus_keyboard_is_found() {
+        assert_eq!(
+            find_boot_keyboard(&QEMU_USB_KEYBOARD),
+            Ok(BootKeyboard {
+                configuration: 1,
+                interface: 0,
+                endpoint: 0x81,
+                maximum_packet_bytes: 8,
+                interval: 7,
+            })
+        );
+    }
+
+    /// **A composite keyboard**, the common real shape: interface 0 is the boot keyboard, interface
+    /// 1 is a media-key HID interface with no boot subclass, each with its own endpoint. The walk
+    /// must take interface 0's endpoint and not the last one it saw.
+    #[test]
+    fn a_composite_keyboard_answers_its_boot_interface() {
+        let configuration = [
+            9, 2, 59, 0, 2, 1, 0, 0xa0, 50, // configuration, two interfaces
+            9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0: boot keyboard
+            9, 0x21, 0x11, 1, 0, 1, 0x22, 65, 0, //
+            7, 5, 0x81, 3, 8, 0, 10, // endpoint 1 IN
+            9, 4, 1, 0, 1, 3, 0, 0, 0, // interface 1: HID, no boot subclass
+            9, 0x21, 0x11, 1, 0, 1, 0x22, 50, 0, //
+            7, 5, 0x82, 3, 16, 0, 10, // endpoint 2 IN
+        ];
+        let k = find_boot_keyboard(&configuration).unwrap();
+        assert_eq!((k.interface, k.endpoint), (0, 0x81));
+    }
+
+    /// The boot interface second, behind a mouse: the walk keeps looking.
+    #[test]
+    fn a_keyboard_behind_another_interface_is_found() {
+        let configuration = [
+            9, 2, 41, 0, 2, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 1, 3, 1, 2, 0, // interface 0: boot MOUSE (protocol 2)
+            7, 5, 0x81, 3, 4, 0, 10, //
+            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        let k = find_boot_keyboard(&configuration).unwrap();
+        assert_eq!((k.interface, k.endpoint), (1, 0x82));
+    }
+
+    /// A mass-storage stick is not a keyboard, and says so rather than failing somewhere later.
+    #[test]
+    fn a_storage_device_is_refused_as_not_a_keyboard() {
+        let configuration = [
+            9, 2, 32, 0, 1, 1, 0, 0x80, 50, //
+            9, 4, 0, 0, 2, 8, 6, 0x50, 0, // mass storage, SCSI, bulk-only
+            7, 5, 0x81, 2, 0, 2, 0, // bulk IN
+            7, 5, 0x02, 2, 0, 2, 0, // bulk OUT
+        ];
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(BootKeyboardError::NoBootKeyboard)
+        );
+    }
+
+    /// An endpoint in the direction `OUT`, host to device, or a bulk one, under a keyboard
+    /// interface is not where reports arrive.
+    #[test]
+    fn only_an_interrupt_in_endpoint_counts() {
+        let configuration = [
+            9, 2, 32, 0, 1, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 2, 3, 1, 1, 0, //
+            7, 5, 0x01, 3, 8, 0, 10, // interrupt OUT (the LED endpoint some keyboards have)
+            7, 5, 0x82, 2, 8, 0, 10, // bulk IN
+        ];
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(BootKeyboardError::NoInterruptIn { interface: 0 })
+        );
+    }
+
+    /// Endpoint number 0 is the control endpoint, which no endpoint descriptor may name: an
+    /// interrupt `IN` descriptor claiming it is not where reports arrive.
+    #[test]
+    fn an_endpoint_numbered_zero_is_not_the_report_endpoint() {
+        let mut configuration = QEMU_USB_KEYBOARD;
+        configuration[29] = 0x80; // bEndpointAddress: IN, number 0
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(BootKeyboardError::NoInterruptIn { interface: 0 })
+        );
+    }
+
+    /// **A zero length is the infinite loop**, and a length past the end is the overrun. Both stop
+    /// the walk and name the offset.
+    #[test]
+    fn a_zero_or_overlong_length_is_malformed_and_never_loops() {
+        let mut configuration = QEMU_USB_KEYBOARD;
+        configuration[9] = 0; // the interface descriptor's bLength
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(BootKeyboardError::Descriptor(DescriptorError::Malformed {
+                offset: 9
+            }))
+        );
+        let mut configuration = QEMU_USB_KEYBOARD;
+        configuration[27] = 200; // the endpoint descriptor claims to run far past the end
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(BootKeyboardError::Descriptor(DescriptorError::Malformed {
+                offset: 27
+            }))
+        );
+    }
+
+    /// A defect after the keyboard was found does not lose the keyboard.
+    #[test]
+    fn a_trailing_defect_after_the_keyboard_is_tolerated() {
+        let mut configuration = [0u8; 36];
+        configuration[..34].copy_from_slice(&QEMU_USB_KEYBOARD);
+        configuration[2] = 36; // wTotalLength covers the junk
+        configuration[34] = 0; // a zero-length descriptor
+        assert!(find_boot_keyboard(&configuration).is_ok());
+    }
+
+    /// A buffer that holds less than `wTotalLength` is refused before the walk, at every length
+    /// from the header to one byte short, and not read as a shorter configuration.
+    #[test]
+    fn a_read_cut_short_is_refused_as_incomplete() {
+        for len in CONFIGURATION_HEADER_BYTES..QEMU_USB_KEYBOARD.len() {
+            assert_eq!(
+                find_boot_keyboard(&QEMU_USB_KEYBOARD[..len]),
+                Err(BootKeyboardError::Descriptor(DescriptorError::Incomplete {
+                    received_bytes: len as u16,
+                    total_length: 34,
+                }))
+            );
+        }
+        let mut configuration = QEMU_USB_KEYBOARD;
+        configuration[2] = 0xff;
+        configuration[3] = 0xff;
+        assert_eq!(
+            Descriptors::new(&configuration).err(),
+            Some(DescriptorError::Incomplete {
+                received_bytes: 34,
+                total_length: 0xffff,
+            })
+        );
+        assert_eq!(
+            find_boot_keyboard(&configuration[..4]),
+            Err(BootKeyboardError::Descriptor(DescriptorError::Truncated))
+        );
+    }
+
+    /// A boot mouse whose endpoint is big enough for a keyboard report is still a mouse: every
+    /// one of class, subclass and protocol has to match.
+    #[test]
+    fn a_boot_mouse_with_a_wide_endpoint_is_passed_over() {
+        let configuration = [
+            9, 2, 41, 0, 2, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 1, 3, 1, 2, 0, // interface 0: boot mouse
+            7, 5, 0x81, 3, 8, 0, 10, // 8 bytes, as wide as a keyboard report
+            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        let k = find_boot_keyboard(&configuration).unwrap();
+        assert_eq!((k.interface, k.endpoint), (1, 0x82));
+    }
+
+    /// A descriptor of type interface or endpoint too short for its layout is refused with its
+    /// offset: skipping it would leave the previous interface open and hand the next interface's
+    /// endpoint to it. A two-byte vendor descriptor is well formed and skipped.
+    #[test]
+    fn a_short_interface_or_endpoint_is_malformed_and_two_bytes_is_enough() {
+        let configuration = [
+            9, 2, 27, 0, 1, 1, 0, 0xa0, 50, //
+            2, 0xff, // a vendor descriptor of length and type alone
+            9, 4, 0, 0, 1, 3, 1, 1, 0, // the boot keyboard
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        let k = find_boot_keyboard(&configuration).unwrap();
+        assert_eq!((k.interface, k.endpoint), (0, 0x82));
+
+        let short_interface = [
+            9, 2, 29, 0, 2, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 0, 3, 1, 1, 0, // boot keyboard with no endpoint
+            4, 4, 1, 0, // an interface cut short
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        assert_eq!(
+            find_boot_keyboard(&short_interface),
+            Err(BootKeyboardError::Descriptor(DescriptorError::Malformed {
+                offset: 18
+            }))
+        );
+        let short_endpoint = [
+            9, 2, 22, 0, 1, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 1, 3, 1, 1, 0, //
+            4, 5, 0x81, 3, // an endpoint cut short
+        ];
+        assert_eq!(
+            find_boot_keyboard(&short_endpoint),
+            Err(BootKeyboardError::Descriptor(DescriptorError::Malformed {
+                offset: 18
+            }))
+        );
+    }
+
+    /// A boot interface with no endpoint, then a non-boot HID interface with one: the walk
+    /// refuses with the boot interface's number, and does not take the other's endpoint.
+    #[test]
+    fn a_boot_interface_without_an_endpoint_is_refused_by_number() {
+        let configuration = [
+            9, 2, 34, 0, 2, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 0, 3, 1, 1, 0, // interface 0: boot keyboard, zero endpoints
+            9, 4, 1, 0, 1, 3, 0, 0, 0, // interface 1: HID, not boot
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(BootKeyboardError::NoInterruptIn { interface: 0 })
+        );
+    }
+
+    /// The reserved bits of `bEndpointAddress` do not reach the caller.
+    #[test]
+    fn the_endpoint_carries_only_its_number_and_direction() {
+        let mut configuration = QEMU_USB_KEYBOARD;
+        configuration[29] = 0xf1;
+        assert_eq!(find_boot_keyboard(&configuration).unwrap().endpoint, 0x81);
+    }
+
+    /// A boot keyboard interface whose only interrupt `IN` endpoint is too narrow, or which has
+    /// none, is passed over for a later boot keyboard interface that has a wide one.
+    #[test]
+    fn a_boot_interface_without_a_usable_endpoint_falls_through_to_the_next() {
+        let narrow_first = [
+            9, 2, 41, 0, 2, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0: boot keyboard
+            7, 5, 0x81, 3, 4, 0, 10, // four bytes, too narrow for a report
+            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        let k = find_boot_keyboard(&narrow_first).unwrap();
+        assert_eq!((k.interface, k.endpoint), (1, 0x82));
+
+        let none_first = [
+            9, 2, 34, 0, 2, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 0, 3, 1, 1, 0, // interface 0: boot keyboard, no endpoint
+            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        let k = find_boot_keyboard(&none_first).unwrap();
+        assert_eq!((k.interface, k.endpoint), (1, 0x82));
+    }
+
+    /// Within one interface, a narrow interrupt `IN` endpoint before a wide one yields to the wide
+    /// one: the answer is the first endpoint that can carry a report, not the first endpoint.
+    #[test]
+    fn a_narrow_endpoint_yields_to_a_wide_one_in_the_same_interface() {
+        let configuration = [
+            9, 2, 32, 0, 1, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 2, 3, 1, 1, 0, //
+            7, 5, 0x81, 3, 4, 0, 10, // four bytes
+            7, 5, 0x82, 3, 8, 0, 10, // eight bytes
+        ];
+        let k = find_boot_keyboard(&configuration).unwrap();
+        assert_eq!(
+            (k.interface, k.endpoint, k.maximum_packet_bytes),
+            (0, 0x82, 8)
+        );
+    }
+
+    /// A boot keyboard offered only at alternate setting 1 is not found: `SET_CONFIGURATION`
+    /// selects alternate setting 0, and there the interface is something else.
+    #[test]
+    fn a_keyboard_only_at_another_alternate_setting_is_not_found() {
+        let configuration = [
+            9, 2, 41, 0, 1, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 1, 3, 0, 0, 0, // interface 0, alternate setting 0: HID, not boot
+            7, 5, 0x81, 3, 8, 0, 10, //
+            9, 4, 0, 1, 1, 3, 1, 1, 0, // interface 0, alternate setting 1: boot keyboard
+            7, 5, 0x81, 3, 8, 0, 10, //
+        ];
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(BootKeyboardError::NoBootKeyboard)
+        );
+    }
+
+    /// A keyboard whose endpoint cannot carry one report in a packet is refused by name.
+    #[test]
+    fn an_endpoint_smaller_than_a_report_is_refused() {
+        let mut configuration = QEMU_USB_KEYBOARD;
+        configuration[31] = 4; // wMaxPacketSize
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(BootKeyboardError::PacketTooSmall {
+                maximum_packet_bytes: 4
+            })
+        );
+    }
     fn report(modifiers: u8, keys: &[u8]) -> BootReport {
         let mut b = [0u8; 8];
         b[0] = modifiers;

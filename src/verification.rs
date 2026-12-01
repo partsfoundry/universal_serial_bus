@@ -1,14 +1,64 @@
 use super::DescriptorError;
-use super::boot_keyboard::{BootReport, KeyAction, changes};
+use super::boot_keyboard::{
+    BootKeyboardError, BootReport, CLASS_HUMAN_INTERFACE_DEVICE, KeyAction, PROTOCOL_KEYBOARD,
+    SUBCLASS_BOOT, changes, find_boot_keyboard,
+};
 use super::descriptor::{
-    CLASS_HID, CONFIGURATION, ConfigurationHeader, Descriptors, DeviceDescriptor, ENDPOINT,
-    INTERFACE, PROTOCOL_KEYBOARD, SUBCLASS_BOOT, control_packet_size_code, find_boot_keyboard,
+    CONFIGURATION, ConfigurationHeader, ConfigurationWalk, Descriptors, DeviceDescriptor, ENDPOINT,
+    EndpointDescriptor, INTERFACE, InterfaceDescriptor, WalkedDescriptor, control_packet_size_code,
 };
 
-/// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_accepts_only_an_interrupt_in.patch`
-/// **The configuration walk never panics, and anything it accepts is a real interrupt `IN`
-/// endpoint**, for every configuration of up to 25 bytes the solver can choose. This is the
-/// one function in the driver that walks a device-supplied linked structure.
+/// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface.patch`
+/// **The typed configuration walk never panics, and pairs each endpoint with the last interface
+/// before it**, for every configuration of up to 25 bytes the solver can choose. An endpoint
+/// descriptor is yielded as an endpoint exactly when an interface came before it, and then
+/// carries the interface the walk last yielded; an interface descriptor is never yielded as
+/// another kind. Every endpoint has its reserved address bits cleared and a packet size inside
+/// eleven bits. The bound of 25 bytes and the unwind bound of 11 are the next harness's, for the
+/// same reasons: 25 bytes is the shortest configuration that holds an endpoint after an interface.
+#[kani::proof]
+#[kani::unwind(11)]
+fn the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface() {
+    let bytes: [u8; 25] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let Ok(walk) = ConfigurationWalk::new(&bytes[..len]) else {
+        return;
+    };
+    let mut last: Option<InterfaceDescriptor> = None;
+    let mut paired = false;
+    for descriptor in walk {
+        match descriptor {
+            Ok(WalkedDescriptor::Interface(interface)) => last = Some(interface),
+            Ok(WalkedDescriptor::Endpoint {
+                interface,
+                endpoint,
+            }) => {
+                assert!(last == Some(interface), "the last interface before it");
+                assert!(
+                    endpoint.number_and_direction & 0x70 == 0,
+                    "reserved bits cleared"
+                );
+                assert!(endpoint.maximum_packet_bytes <= 0x07ff, "eleven bits");
+                paired = true;
+            }
+            Ok(WalkedDescriptor::Other(other)) => {
+                assert!(other[1] != INTERFACE, "an interface is read as one");
+                assert!(
+                    other[1] != ENDPOINT || last.is_none(),
+                    "an endpoint after an interface is read as one"
+                );
+            }
+            Err(_) => {}
+        }
+    }
+    // Not vacuous: some 25-byte configuration yields an endpoint paired with its interface.
+    kani::cover!(paired);
+}
+
+/// Falsification: replayable `falsifications/verification.the_boot_keyboard_match_is_total_and_accepts_only_an_interrupt_in.patch`
+/// **The boot keyboard match never panics, and anything it accepts is a real interrupt `IN`
+/// endpoint**, for every configuration of up to 25 bytes the solver can choose.
 ///
 /// **25 and not 24 is the whole point of the bound.** The shortest configuration that can name
 /// a keyboard endpoint is a 9-byte header, a 9-byte interface and a 7-byte endpoint, which is
@@ -21,7 +71,7 @@ use super::descriptor::{
 /// the bound, so a walk that needed more would fail the proof rather than pass it unchecked.
 #[kani::proof]
 #[kani::unwind(11)]
-fn the_configuration_walk_is_total_and_accepts_only_an_interrupt_in() {
+fn the_boot_keyboard_match_is_total_and_accepts_only_an_interrupt_in() {
     let bytes: [u8; 25] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= bytes.len());
@@ -45,8 +95,8 @@ fn the_configuration_walk_is_total_and_accepts_only_an_interrupt_in() {
 /// layout. A walk begins only over a buffer that holds all of `wTotalLength`, and one that ends
 /// without a refusal ends exactly at `wTotalLength`, so no descriptor and no trailing byte inside
 /// the total is dropped unsaid. This is the guarantee every walk built on [`Descriptors`] reads
-/// by, including [`find_boot_keyboard`]. The bound of 25 bytes and the unwind bound of 11 are the
-/// first harness's, for the same reasons.
+/// by, including [`ConfigurationWalk`] and [`find_boot_keyboard`]. The bound of 25 bytes and the unwind bound of 11 are the
+/// first two harnesses', for the same reasons.
 #[kani::proof]
 #[kani::unwind(11)]
 fn the_descriptor_walk_is_total_and_yields_whole_descriptors() {
@@ -93,8 +143,9 @@ fn the_descriptor_walk_is_total_and_yields_whole_descriptors() {
 }
 
 /// Falsification: replayable `falsifications/verification.the_header_parsers_are_total.patch`
-/// **The device descriptor and configuration header parsers are total**, and so is the reader
-/// of the control packet size code from a device descriptor's first eight bytes.
+/// **The device descriptor, configuration header, interface descriptor and endpoint descriptor
+/// parsers are total**, and so is the reader of the control packet size code from a device
+/// descriptor's first eight bytes.
 #[kani::proof]
 fn the_header_parsers_are_total() {
     let bytes: [u8; 20] = kani::any();
@@ -103,6 +154,75 @@ fn the_header_parsers_are_total() {
     let _ = DeviceDescriptor::parse(&bytes[..len]);
     let _ = ConfigurationHeader::parse(&bytes[..len]);
     let _ = control_packet_size_code(&bytes[..len]);
+    let _ = InterfaceDescriptor::parse(&bytes[..len]);
+    let _ = EndpointDescriptor::parse(&bytes[..len]);
+}
+
+/// The fixed shape of the two-interface harnesses: a header, then two interfaces with one
+/// endpoint after each. Every length and type byte is fixed and every other byte is symbolic,
+/// and `wTotalLength` is symbolic up to the whole shape. Returns the bytes and `wTotalLength`.
+fn two_interface_configuration() -> ([u8; TWO_INTERFACES], u8) {
+    let mut bytes = [0u8; TWO_INTERFACES];
+    let total: u8 = kani::any();
+    kani::assume(usize::from(total) <= TWO_INTERFACES);
+    bytes[..9].copy_from_slice(&[9, CONFIGURATION, total, 0, 2, 1, 0, 0xa0, 50]);
+    for at in INTERFACE_OFFSETS {
+        let shape: [u8; 7] = kani::any();
+        bytes[at] = 9;
+        bytes[at + 1] = INTERFACE;
+        bytes[at + 2..at + 9].copy_from_slice(&shape);
+        let endpoint: [u8; 5] = kani::any();
+        bytes[at + 9] = 7;
+        bytes[at + 10] = ENDPOINT;
+        bytes[at + 11..at + 16].copy_from_slice(&endpoint);
+    }
+    (bytes, total)
+}
+
+/// The length of the two-interface shape: a header, two interfaces and an endpoint after each.
+const TWO_INTERFACES: usize = 9 + 9 + 7 + 9 + 7;
+/// Where the two interfaces of the two-interface shape begin.
+const INTERFACE_OFFSETS: [usize; 2] = [9, 25];
+
+/// Falsification: replayable `falsifications/verification.two_interfaces_pair_their_own_endpoints.patch`
+/// **Across two interfaces, each endpoint is paired with its own interface.** The fully symbolic
+/// walk harness cannot reach a second interface: that needs 41 bytes, and a symbolic byte string
+/// that long does not finish. This one fixes the shape instead (see
+/// [`two_interface_configuration`]) and cuts the buffer at a symbolic length. Whatever the walk
+/// yields before it refuses or ends is, in order, the first interface, its endpoint, the second
+/// interface and its endpoint, each read from its own bytes.
+#[kani::proof]
+#[kani::unwind(8)]
+fn two_interfaces_pair_their_own_endpoints() {
+    let (bytes, _) = two_interface_configuration();
+    let len: usize = kani::any();
+    kani::assume(len <= TWO_INTERFACES);
+    let Ok(walk) = ConfigurationWalk::new(&bytes[..len]) else {
+        return;
+    };
+    let interface = |at: usize| InterfaceDescriptor::parse(&bytes[at..at + 9]).ok();
+    let endpoint = |at: usize| EndpointDescriptor::parse(&bytes[at + 9..at + 16]).ok();
+    let mut n = 0usize;
+    for descriptor in walk {
+        let Ok(descriptor) = descriptor else {
+            break;
+        };
+        let at = INTERFACE_OFFSETS[n / 2];
+        let expected = match (n % 2, interface(at), endpoint(at)) {
+            (0, Some(interface), _) => Some(WalkedDescriptor::Interface(interface)),
+            (1, Some(interface), Some(endpoint)) => Some(WalkedDescriptor::Endpoint {
+                interface,
+                endpoint,
+            }),
+            _ => None,
+        };
+        assert!(
+            Some(descriptor) == expected,
+            "each in its place, from its own bytes"
+        );
+        n += 1;
+    }
+    kani::cover!(n == 4, "both endpoints are paired");
 }
 
 /// Falsification: replayable `falsifications/verification.two_reports_produce_a_bounded_number_of_events.patch`
@@ -122,45 +242,31 @@ fn two_reports_produce_a_bounded_number_of_events() {
     }
 }
 
-/// Falsification: replayable `falsifications/verification.two_interfaces_are_walked_as_two.patch`
-/// **Across two interfaces, the walk picks only a boot keyboard's interrupt `IN` endpoint, and a
-/// refusal names a boot keyboard interface.** The fully symbolic harness above cannot reach a
-/// second interface: that needs 41 bytes, a header, two interfaces and an endpoint after each,
-/// and a symbolic byte string that long does not finish. This one fixes the shape instead. Every
-/// descriptor's length and type byte is fixed, and every other byte is symbolic: the interface
-/// numbers, alternate settings and class triples, and each endpoint's address, attributes,
-/// packet size and interval. `wTotalLength` is symbolic up to 41, so the configuration may end
-/// inside any descriptor, and the buffer is cut at a symbolic length, so a buffer shorter than
-/// its total is in the proof too. The paths this reaches and the first harness does not are the three the
-/// walk keeps state for: a boot interface left with no endpoint and then closed by the next
+/// Falsification: replayable `falsifications/verification.two_boot_keyboard_interfaces_are_matched_as_two.patch`
+/// **Across two interfaces, the match picks only a boot keyboard's interrupt `IN` endpoint at
+/// alternate setting 0, and a refusal names a boot keyboard interface.** The fully symbolic
+/// match harness cannot reach a second interface, so this one uses the fixed shape of
+/// [`two_interface_configuration`]: the interface numbers, alternate settings and class triples,
+/// and each endpoint's address, attributes, packet size and interval are symbolic.
+/// `wTotalLength` is symbolic up to 41, so the configuration may end inside any descriptor, and
+/// the buffer is cut at a symbolic length, so a buffer shorter than its total is in the proof
+/// too. The paths this reaches and the 25-byte harness does not are the three the match keeps
+/// state for: a boot interface left with no endpoint and then closed by the next
 /// interface, a candidate replaced by a later interface, and an endpoint refused as too small
 /// followed by one that is accepted. The `kani::cover!`s below say each is reached.
 #[kani::proof]
 #[kani::unwind(8)]
-fn two_interfaces_are_walked_as_two() {
-    const TOTAL: usize = 9 + 9 + 7 + 9 + 7;
-    let mut bytes = [0u8; TOTAL];
-    let total: u8 = kani::any();
-    kani::assume(usize::from(total) <= TOTAL);
+fn two_boot_keyboard_interfaces_are_matched_as_two() {
+    const TOTAL: usize = TWO_INTERFACES;
+    let (bytes, total) = two_interface_configuration();
     let total_length = usize::from(total);
-    bytes[..9].copy_from_slice(&[9, CONFIGURATION, total, 0, 2, 1, 0, 0xa0, 50]);
-    let interfaces = [9, 25];
-    for at in interfaces {
-        let shape: [u8; 7] = kani::any();
-        bytes[at] = 9;
-        bytes[at + 1] = INTERFACE;
-        bytes[at + 2..at + 9].copy_from_slice(&shape);
-        let endpoint: [u8; 5] = kani::any();
-        bytes[at + 9] = 7;
-        bytes[at + 10] = ENDPOINT;
-        bytes[at + 11..at + 16].copy_from_slice(&endpoint);
-    }
+    let interfaces = INTERFACE_OFFSETS;
     let len: usize = kani::any();
     kani::assume(len <= TOTAL);
 
     let is_boot = |at: usize| {
         bytes[at + 3] == 0
-            && bytes[at + 5] == CLASS_HID
+            && bytes[at + 5] == CLASS_HUMAN_INTERFACE_DEVICE
             && bytes[at + 6] == SUBCLASS_BOOT
             && bytes[at + 7] == PROTOCOL_KEYBOARD
     };
@@ -168,10 +274,10 @@ fn two_interfaces_are_walked_as_two() {
     if len < total_length && len >= 9 {
         assert!(
             result
-                == Err(DescriptorError::Incomplete {
+                == Err(BootKeyboardError::Descriptor(DescriptorError::Incomplete {
                     received_bytes: len as u16,
                     total_length: u16::from(total),
-                }),
+                })),
             "a buffer short of its total is refused whole"
         );
     }
@@ -195,7 +301,7 @@ fn two_interfaces_are_walked_as_two() {
                 "an endpoint of the boot interface it names"
             );
         }
-        Err(DescriptorError::NoInterruptIn { interface }) => {
+        Err(BootKeyboardError::NoInterruptIn { interface }) => {
             assert!(
                 interfaces.iter().any(|&at| {
                     is_boot(at) && interface == bytes[at + 2] && total_length >= at + 9
@@ -203,7 +309,7 @@ fn two_interfaces_are_walked_as_two() {
                 "the refusal names a boot interface the configuration holds"
             );
         }
-        Err(DescriptorError::PacketTooSmall {
+        Err(BootKeyboardError::PacketTooSmall {
             maximum_packet_bytes,
         }) => {
             assert!(
@@ -220,7 +326,7 @@ fn two_interfaces_are_walked_as_two() {
             && len == TOTAL
             && total_length == TOTAL
             && result
-                == Err(DescriptorError::NoInterruptIn {
+                == Err(BootKeyboardError::NoInterruptIn {
                     interface: bytes[11]
                 }),
         "a boot interface with no usable endpoint, closed by a second interface"

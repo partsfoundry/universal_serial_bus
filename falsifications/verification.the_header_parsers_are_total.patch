@@ -1,4 +1,4 @@
-Falsifies `universal_serial_bus::verification::the_header_parsers_are_total`.
+Falsifies `universal_serial_bus_host::verification::the_header_parsers_are_total`.
 
 The defect: `DeviceDescriptor::parse` loses its length check and indexes `bytes[0]` of whatever it is handed, so an
 empty or short descriptor from the device is an out-of-bounds read.
@@ -6,9 +6,10 @@ empty or short descriptor from the device is an out-of-bounds read.
 Expected to fail: the bounds check on `bytes[0]` in `DeviceDescriptor::parse`.
 
 diff --git a/src/descriptor.rs b/src/descriptor.rs
+index e6560a8..f6ca095 100644
 --- a/src/descriptor.rs
 +++ b/src/descriptor.rs
-@@ -196,9 +196,6 @@ impl DeviceDescriptor {
+@@ -164,9 +164,6 @@ impl DeviceDescriptor {
      /// }
      /// ```
      pub fn parse(bytes: &[u8]) -> Result<DeviceDescriptor, DescriptorError> {
