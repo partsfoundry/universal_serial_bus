@@ -6,14 +6,14 @@ sentence beside it.
 ## Unreleased
 
 - First version.
-- `enumeration` holds the plan a host follows to enumerate any device: `Enumeration` builds each
-  control transfer and checks each reply, from the first eight bytes of the device descriptor at
-  address 0, through `SET_ADDRESS`, to the device descriptor, the first configuration and,
-  optionally, the strings, and ends in an `EnumeratedDevice` or an `EnumerationError` that names
+- `enumeration` holds the plan a host follows to enumerate any device. `Enumeration` builds each
+  control transfer and checks each reply: the first eight bytes of the device descriptor at
+  address 0, then `SET_ADDRESS`, then the device descriptor, the first configuration and,
+  optionally, the strings. It ends in an `EnumeratedDevice` or in an `EnumerationError` that names
   the step. Kani proves each step total and that no request reaches an address other than 0
   before `SET_ADDRESS`.
-- `SetupPacket::set_address`, `SetupPacket::get_string_descriptor`, `SET_ADDRESS`, `STRING` and
-  `StringDescriptor` support it. Each `DeviceDescriptor` field names its byte offset, and Kani
+- `SetupPacket::set_bus_address`, `SetupPacket::get_string_descriptor`, `SET_BUS_ADDRESS`,
+  `STRING` and `StringDescriptor` support it. Each `DeviceDescriptor` field names its byte offset, and Kani
   proves the parser reads each field from that byte.
 - The package is `universal_serial_bus_host`, the host side of Universal Serial Bus (USB) chapter 9 for any device, with
   one module per device class. The crate root, `descriptor` and `request` hold chapter 9 only, and

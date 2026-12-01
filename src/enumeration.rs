@@ -37,44 +37,6 @@
 //! translator) is the host controller driver's, and is no part of the plan. Only one device may
 //! answer at address 0 at a time, so a host enumerates one port's device to the end of
 //! `SET_ADDRESS` before it resets the next.
-//!
-//! # Example
-//!
-//! The host's loop, with the transfers carried by a stand-in that answers as QEMU's keyboard does:
-//!
-//! ```
-//! use universal_serial_bus_host::descriptor::{ConfigurationWalk, Speed};
-//! use universal_serial_bus_host::enumeration::{Enumeration, EnumerationError, Progress};
-//! use universal_serial_bus_host::request::SetupPacket;
-//!
-//! # const DEVICE: [u8; 18] = [18, 1, 0, 2, 0, 0, 0, 8, 0x27, 0x06, 1, 0, 0, 0, 1, 4, 11, 1];
-//! # const CONFIGURATION: [u8; 34] = [
-//! #     9, 2, 34, 0, 1, 1, 6, 0xa0, 50, 9, 4, 0, 0, 1, 3, 1, 1, 0,
-//! #     9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, 7, 5, 0x81, 3, 8, 0, 7,
-//! # ];
-//! # /// The device's answer to a request, cut at the request's length.
-//! # fn reply(packet: &SetupPacket) -> &'static [u8] {
-//! #     let all: &[u8] = match packet.value >> 8 { 1 => &DEVICE, 2 => &CONFIGURATION, _ => &[] };
-//! #     &all[..all.len().min(usize::from(packet.length))]
-//! # }
-//! fn main() -> Result<(), EnumerationError> {
-//!     let mut enumeration = Enumeration::new(Speed::Full, 1).expect("1 is an address");
-//!     let device = loop {
-//!         let transfer = enumeration.next_transfer();
-//!         // The controller driver sends `transfer.setup_packet` to `transfer.address`.
-//!         let answer = reply(&transfer.setup_packet);
-//!         match enumeration.consume(answer)? {
-//!             Progress::Continue(next) => enumeration = next,
-//!             Progress::Enumerated(device) => break device,
-//!         }
-//!     };
-//!     assert_eq!((device.address, device.device.vendor), (1, 0x0627));
-//!     assert_eq!(device.configuration.total_length, 34);
-//!     // The configuration's bytes are the last reply the caller kept; a class module reads them.
-//!     assert_eq!(ConfigurationWalk::new(&CONFIGURATION).map(Iterator::count), Ok(3));
-//!     Ok(())
-//! }
-//! ```
 
 use crate::descriptor::{
     CONFIGURATION, CONFIGURATION_HEADER_BYTES, ConfigurationHeader, DEVICE,
@@ -85,10 +47,10 @@ use crate::request::SetupPacket;
 
 /// The address every device answers at after a reset, before `SET_ADDRESS` (USB 2.0 section
 /// 9.1.1.4).
-pub const DEFAULT_ADDRESS: u8 = 0;
+pub const DEFAULT_BUS_ADDRESS: u8 = 0;
 /// The highest address `SET_ADDRESS` may assign: `wValue` carries seven bits (USB 2.0 section
 /// 9.4.6).
-pub const MAXIMUM_ADDRESS: u8 = 127;
+pub const MAXIMUM_BUS_ADDRESS: u8 = 127;
 
 /// How many bytes the first request reads: the device descriptor up to and including
 /// `bMaxPacketSize0`, which every control endpoint carries in one packet.
@@ -117,7 +79,7 @@ pub enum EnumerationStep {
     /// `bMaxPacketSize0` (USB 2.0 section 9.4.3, Table 9-8).
     ReadControlPacketSize,
     /// `SET_ADDRESS` to the plan's address, at address 0 (USB 2.0 section 9.4.6).
-    SetAddress,
+    SetBusAddress,
     /// `GET_DESCRIPTOR` of the whole device descriptor, at the new address.
     ReadDeviceDescriptor,
     /// `GET_DESCRIPTOR` of configuration index 0's nine-byte header, for `wTotalLength`.
@@ -141,7 +103,7 @@ impl core::fmt::Display for EnumerationStep {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::ReadControlPacketSize => "reading the first eight bytes of the device descriptor",
-            Self::SetAddress => "setting the address",
+            Self::SetBusAddress => "setting the address",
             Self::ReadDeviceDescriptor => "reading the device descriptor",
             Self::ReadConfigurationHeader => "reading the configuration header",
             Self::ReadConfiguration => "reading the configuration",
@@ -165,7 +127,9 @@ pub enum EnumerationErrorKind {
     /// for the control endpoint.
     #[non_exhaustive]
     ControlPacketSizeNotAllowed {
-        /// The `bMaxPacketSize0` the device sent.
+        /// (`control_packet_size_code`, `bMaxPacketSize0` at byte 7 of USB 2.0 Table 9-8): the
+        /// code the device sent, a size or an exponent by speed and so carrying no unit.
+        #[doc(alias = "bMaxPacketSize0")]
         control_packet_size_code: u8,
     },
     /// The whole device descriptor's `bMaxPacketSize0` differs from the one in its first eight
@@ -233,9 +197,9 @@ impl core::error::Error for EnumerationError {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ControlTransfer {
-    /// The device address the transfer goes to: [`DEFAULT_ADDRESS`] up to and including
+    /// The device address the transfer goes to: [`DEFAULT_BUS_ADDRESS`] up to and including
     /// `SET_ADDRESS`, the plan's address after it.
-    pub address: u8,
+    pub bus_address: u8,
     /// The control endpoint's packet size in bytes: the size every device at the speed accepts
     /// for the first read, and the device's own `bMaxPacketSize0`, interpreted, after it. A host
     /// controller that keeps this per device (an Extensible Host Controller Interface's endpoint
@@ -254,7 +218,7 @@ pub struct ControlTransfer {
 #[non_exhaustive]
 pub struct EnumeratedDevice {
     /// The address the device answers at.
-    pub address: u8,
+    pub bus_address: u8,
     /// The control endpoint's packet size in bytes.
     pub control_maximum_packet_bytes: u16,
     /// The whole device descriptor.
@@ -283,7 +247,7 @@ pub enum Progress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     ReadControlPacketSize,
-    SetAddress,
+    SetBusAddress,
     ReadDeviceDescriptor,
     ReadConfigurationHeader {
         device: DeviceDescriptor,
@@ -339,40 +303,75 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
     DeviceString::SerialNumber,
 ];
 
-/// **Enumeration of one device**: the step to carry out next, and what earlier steps read. Each
-/// value has a step pending: [`Enumeration::next_transfer`] builds its transfer and
-/// [`Enumeration::consume`] takes the reply and gives back the plan with its next step, or the
-/// enumerated device. `consume` takes the plan by value, so a plan that has ended, in a device or
-/// in a refusal, cannot be driven further.
+/// **Enumeration of one device**: the step to carry out next, and what earlier steps read.
+/// [`Enumeration::next_transfer`] builds the pending step's transfer and [`Enumeration::consume`]
+/// takes its reply, giving back the plan with its next step or the enumerated device. `consume`
+/// takes the plan by value, so a plan that has ended cannot be driven further. No request goes to
+/// any address but [`DEFAULT_BUS_ADDRESS`] before `SET_ADDRESS`, and none but the plan's address
+/// after it.
 ///
-/// No request goes to any address but [`DEFAULT_ADDRESS`] before `SET_ADDRESS`, and none but the
-/// plan's address after it.
+/// # Examples
+///
+/// The host's loop, with the transfers carried by a stand-in that answers as QEMU's keyboard does:
+///
+/// ```
+/// use universal_serial_bus_host::descriptor::Speed;
+/// use universal_serial_bus_host::enumeration::{Enumeration, EnumerationError, Progress};
+/// use universal_serial_bus_host::request::SetupPacket;
+/// # const DEVICE: [u8; 18] = [18, 1, 0, 2, 0, 0, 0, 8, 0x27, 0x06, 1, 0, 0, 0, 1, 4, 11, 1];
+/// # const CONFIGURATION: [u8; 34] = [
+/// #     9, 2, 34, 0, 1, 1, 6, 0xa0, 50, 9, 4, 0, 0, 1, 3, 1, 1, 0,
+/// #     9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, 7, 5, 0x81, 3, 8, 0, 7,
+/// # ];
+/// # fn reply(packet: &SetupPacket) -> &'static [u8] {
+/// #     let all: &[u8] = match packet.value >> 8 { 1 => &DEVICE, 2 => &CONFIGURATION, _ => &[] };
+/// #     &all[..all.len().min(usize::from(packet.length))]
+/// # }
+/// fn main() -> Result<(), EnumerationError> {
+///     let mut enumeration = Enumeration::new(Speed::Full, 1).expect("1 is an address");
+///     let device = loop {
+///         let transfer = enumeration.next_transfer();
+///         // The controller driver sends `transfer.setup_packet` to `transfer.bus_address`.
+///         let answer = reply(&transfer.setup_packet);
+///         match enumeration.consume(answer)? {
+///             Progress::Continue(next) => enumeration = next,
+///             Progress::Enumerated(device) => break device,
+///         }
+///     };
+///     assert_eq!((device.bus_address, device.device.vendor), (1, 0x0627));
+///     assert_eq!(device.configuration.total_length, 34);
+///     Ok(())
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Enumeration {
     stage: Stage,
     speed: Speed,
-    address: u8,
+    bus_address: u8,
     read_strings: bool,
     /// The control endpoint's packet size: the speed's first size until the first reply, then
     /// the device's.
     control_maximum_packet_bytes: u16,
-    /// `bMaxPacketSize0` from the first reply, zero before it.
+    /// (`control_packet_size_code`, `bMaxPacketSize0` at byte 7 of USB 2.0 Table 9-8): the code
+    /// from the first reply, zero before it.
+    #[doc(alias = "bMaxPacketSize0")]
     control_packet_size_code: u8,
 }
 
 impl Enumeration {
     /// Begin enumerating a device that has just been reset at `speed`, which will be given
-    /// `address`. The plan does not read strings unless [`Enumeration::with_strings`] asks it to.
+    /// `bus_address`. The plan does not read strings unless [`Enumeration::with_strings`] asks it
+    /// to.
     ///
     /// The caller chooses the address, one no other device on the bus holds. A host controller
     /// that chooses addresses itself, as an Extensible Host Controller Interface does with its
-    /// Address Device command, sends that command at [`EnumerationStep::SetAddress`] in place of
+    /// Address Device command, sends that command at [`EnumerationStep::SetBusAddress`] in place of
     /// the setup packet, routes every transfer by its own device slot, and passes any address
     /// here.
     ///
     /// # Errors
     ///
-    /// `None` when `address` is [`DEFAULT_ADDRESS`] or above [`MAXIMUM_ADDRESS`].
+    /// `None` when `bus_address` is [`DEFAULT_BUS_ADDRESS`] or above [`MAXIMUM_BUS_ADDRESS`].
     ///
     /// # Examples
     ///
@@ -385,14 +384,14 @@ impl Enumeration {
     /// assert_eq!(Enumeration::new(Speed::High, 0), None);
     /// assert_eq!(Enumeration::new(Speed::High, 128), None);
     /// ```
-    pub const fn new(speed: Speed, address: u8) -> Option<Enumeration> {
-        if address == DEFAULT_ADDRESS || address > MAXIMUM_ADDRESS {
+    pub const fn new(speed: Speed, bus_address: u8) -> Option<Enumeration> {
+        if bus_address == DEFAULT_BUS_ADDRESS || bus_address > MAXIMUM_BUS_ADDRESS {
             return None;
         }
         Some(Enumeration {
             stage: Stage::ReadControlPacketSize,
             speed,
-            address,
+            bus_address,
             read_strings: false,
             control_maximum_packet_bytes: first_control_packet_bytes(speed),
             control_packet_size_code: 0,
@@ -435,7 +434,7 @@ impl Enumeration {
     pub fn step(&self) -> EnumerationStep {
         match self.stage {
             Stage::ReadControlPacketSize => EnumerationStep::ReadControlPacketSize,
-            Stage::SetAddress => EnumerationStep::SetAddress,
+            Stage::SetBusAddress => EnumerationStep::SetBusAddress,
             Stage::ReadDeviceDescriptor => EnumerationStep::ReadDeviceDescriptor,
             Stage::ReadConfigurationHeader { .. } => EnumerationStep::ReadConfigurationHeader,
             Stage::ReadConfiguration { .. } => EnumerationStep::ReadConfiguration,
@@ -444,7 +443,7 @@ impl Enumeration {
         }
     }
 
-    /// **The control transfer of the pending step.** It goes to [`DEFAULT_ADDRESS`] up to and
+    /// **The control transfer of the pending step.** It goes to [`DEFAULT_BUS_ADDRESS`] up to and
     /// including `SET_ADDRESS`, and to the plan's address after it.
     ///
     /// # Examples
@@ -454,50 +453,46 @@ impl Enumeration {
     /// use universal_serial_bus_host::enumeration::Enumeration;
     ///
     /// let transfer = Enumeration::new(Speed::Full, 1).expect("1 is an address").next_transfer();
-    /// assert_eq!((transfer.address, transfer.maximum_packet_bytes), (0, 8));
+    /// assert_eq!((transfer.bus_address, transfer.maximum_packet_bytes), (0, 8));
     /// assert_eq!(transfer.setup_packet.to_le_bytes(), [0x80, 6, 0, 1, 0, 0, 8, 0]);
     /// ```
     pub fn next_transfer(&self) -> ControlTransfer {
-        let at_new_address = |setup_packet| ControlTransfer {
-            address: self.address,
+        let at_new_bus_address = |setup_packet| ControlTransfer {
+            bus_address: self.bus_address,
             maximum_packet_bytes: self.control_maximum_packet_bytes,
             setup_packet,
         };
         match self.stage {
             Stage::ReadControlPacketSize => ControlTransfer {
-                address: DEFAULT_ADDRESS,
+                bus_address: DEFAULT_BUS_ADDRESS,
                 maximum_packet_bytes: self.control_maximum_packet_bytes,
                 setup_packet: SetupPacket::get_descriptor(DEVICE, 0, FIRST_READ_BYTES),
             },
-            Stage::SetAddress => ControlTransfer {
-                address: DEFAULT_ADDRESS,
+            Stage::SetBusAddress => ControlTransfer {
+                bus_address: DEFAULT_BUS_ADDRESS,
                 maximum_packet_bytes: self.control_maximum_packet_bytes,
-                setup_packet: SetupPacket::set_address(self.address),
+                setup_packet: SetupPacket::set_bus_address(self.bus_address),
             },
-            Stage::ReadDeviceDescriptor => at_new_address(SetupPacket::get_descriptor(
+            Stage::ReadDeviceDescriptor => at_new_bus_address(SetupPacket::get_descriptor(
                 DEVICE,
                 0,
                 DEVICE_DESCRIPTOR_BYTES as u16,
             )),
-            Stage::ReadConfigurationHeader { .. } => at_new_address(SetupPacket::get_descriptor(
-                CONFIGURATION,
-                0,
-                CONFIGURATION_HEADER_BYTES as u16,
-            )),
-            Stage::ReadConfiguration { header, .. } => at_new_address(SetupPacket::get_descriptor(
-                CONFIGURATION,
-                0,
-                header.total_length,
-            )),
+            Stage::ReadConfigurationHeader { .. } => at_new_bus_address(
+                SetupPacket::get_descriptor(CONFIGURATION, 0, CONFIGURATION_HEADER_BYTES as u16),
+            ),
+            Stage::ReadConfiguration { header, .. } => at_new_bus_address(
+                SetupPacket::get_descriptor(CONFIGURATION, 0, header.total_length),
+            ),
             Stage::ReadLanguages { .. } => {
-                at_new_address(SetupPacket::get_string_descriptor(0, 0, STRING_READ_BYTES))
+                at_new_bus_address(SetupPacket::get_string_descriptor(0, 0, STRING_READ_BYTES))
             }
             Stage::ReadString {
                 device,
                 language,
                 string,
                 ..
-            } => at_new_address(SetupPacket::get_string_descriptor(
+            } => at_new_bus_address(SetupPacket::get_string_descriptor(
                 string.index(&device),
                 language,
                 STRING_READ_BYTES,
@@ -506,34 +501,22 @@ impl Enumeration {
     }
 
     /// **Take the reply to the pending step**: the bytes of its data stage, as many as the device
-    /// sent, and empty for `SET_ADDRESS`, whose reply is not read. A reply that is not what the
-    /// step asked for ends the plan with a refusal naming the step.
-    ///
-    /// Each step checks what its reply must hold:
-    ///
-    /// - [`EnumerationStep::ReadControlPacketSize`]: eight bytes of a device descriptor
-    ///   ([`control_packet_size_code`]) whose `bMaxPacketSize0` the speed allows
-    ///   ([`control_maximum_packet_bytes`]).
-    /// - [`EnumerationStep::ReadDeviceDescriptor`]: a whole device descriptor
-    ///   ([`DeviceDescriptor::parse`]) with the same `bMaxPacketSize0` and at least one
-    ///   configuration.
-    /// - [`EnumerationStep::ReadConfigurationHeader`]: a configuration header
-    ///   ([`ConfigurationHeader::parse`]) whose `wTotalLength` covers its own `bLength`.
-    /// - [`EnumerationStep::ReadConfiguration`]: a configuration of `wTotalLength` bytes, as
-    ///   [`Descriptors::new`] checks it. The descriptors beneath the header are not walked here, so
-    ///   a defect after what a class module needs does not stop enumeration.
-    /// - [`EnumerationStep::ReadLanguages`] and the string steps: a string descriptor
-    ///   ([`StringDescriptor::parse`]).
+    /// sent, and empty for `SET_ADDRESS`, whose reply is not read.
     ///
     /// # Errors
     ///
-    /// An [`EnumerationError`] whose `step` is the pending step and whose `kind` is
-    /// [`EnumerationErrorKind::Descriptor`] for a reply the parser named above refuses, or for a
-    /// configuration header whose `wTotalLength` is shorter than its `bLength`
-    /// ([`DescriptorError::Malformed`] at offset 0);
-    /// [`EnumerationErrorKind::ControlPacketSizeNotAllowed`],
-    /// [`EnumerationErrorKind::ControlPacketSizeChanged`] or
-    /// [`EnumerationErrorKind::NoConfiguration`] for the device descriptor checks above.
+    /// An [`EnumerationError`] whose `step` is the pending step, when the reply is not what that
+    /// step asked for. Its `kind` is [`EnumerationErrorKind::Descriptor`] when the step's parser
+    /// refuses the reply: [`control_packet_size_code`] for the first eight bytes,
+    /// [`DeviceDescriptor::parse`], [`ConfigurationHeader::parse`] (with
+    /// [`DescriptorError::Malformed`] at offset 0 for a `wTotalLength` shorter than `bLength`),
+    /// [`Descriptors::new`] for the whole configuration, which is not walked further, and
+    /// [`StringDescriptor::parse`] for the language list and the strings. It is
+    /// [`EnumerationErrorKind::ControlPacketSizeNotAllowed`] for a `bMaxPacketSize0` the speed
+    /// does not allow ([`control_maximum_packet_bytes`]),
+    /// [`EnumerationErrorKind::ControlPacketSizeChanged`] for a whole device descriptor whose
+    /// `bMaxPacketSize0` differs from the first read's, and
+    /// [`EnumerationErrorKind::NoConfiguration`] for one that offers no configuration.
     ///
     /// # Examples
     ///
@@ -548,7 +531,7 @@ impl Enumeration {
     /// let Ok(Progress::Continue(next)) = enumeration.consume(&[18, 1, 0, 2, 0, 0, 0, 64]) else {
     ///     panic!("eight bytes of a full-speed device descriptor");
     /// };
-    /// assert_eq!(next.step(), EnumerationStep::SetAddress);
+    /// assert_eq!(next.step(), EnumerationStep::SetBusAddress);
     /// assert_eq!(next.next_transfer().maximum_packet_bytes, 64);
     ///
     /// let refusal = enumeration.consume(&[18, 1, 0, 2]).unwrap_err();
@@ -568,13 +551,13 @@ impl Enumeration {
                     }));
                 };
                 return Ok(Progress::Continue(Enumeration {
-                    stage: Stage::SetAddress,
+                    stage: Stage::SetBusAddress,
                     control_maximum_packet_bytes: bytes,
                     control_packet_size_code: code,
                     ..self
                 }));
             }
-            Stage::SetAddress => Stage::ReadDeviceDescriptor,
+            Stage::SetBusAddress => Stage::ReadDeviceDescriptor,
             Stage::ReadDeviceDescriptor => {
                 let device = DeviceDescriptor::parse(reply).map_err(descriptor)?;
                 if device.control_packet_size_code != self.control_packet_size_code {
@@ -668,7 +651,7 @@ impl Enumeration {
         language: Option<u16>,
     ) -> Progress {
         Progress::Enumerated(EnumeratedDevice {
-            address: self.address,
+            bus_address: self.bus_address,
             control_maximum_packet_bytes: self.control_maximum_packet_bytes,
             device,
             configuration,
@@ -729,7 +712,7 @@ pub(crate) mod verification {
         let configuration = any_configuration();
         let stage = match kani::any::<u8>() {
             0 => Stage::ReadControlPacketSize,
-            1 => Stage::SetAddress,
+            1 => Stage::SetBusAddress,
             2 => Stage::ReadDeviceDescriptor,
             3 => Stage::ReadConfigurationHeader { device },
             4 => Stage::ReadConfiguration {
@@ -754,7 +737,7 @@ pub(crate) mod verification {
         Enumeration {
             stage,
             speed: any_speed(),
-            address: kani::any(),
+            bus_address: kani::any(),
             read_strings: kani::any(),
             control_maximum_packet_bytes: kani::any(),
             control_packet_size_code: kani::any(),
@@ -763,8 +746,8 @@ pub(crate) mod verification {
 
     impl Enumeration {
         /// The address `SET_ADDRESS` assigns.
-        pub(crate) fn address(&self) -> u8 {
-            self.address
+        pub(crate) fn bus_address(&self) -> u8 {
+            self.bus_address
         }
 
         /// Whether the plan reads strings.
@@ -782,7 +765,7 @@ pub(crate) mod verification {
         pub(crate) fn rank(&self) -> u8 {
             match self.stage {
                 Stage::ReadControlPacketSize => 0,
-                Stage::SetAddress => 1,
+                Stage::SetBusAddress => 1,
                 Stage::ReadDeviceDescriptor => 2,
                 Stage::ReadConfigurationHeader { .. } => 3,
                 Stage::ReadConfiguration { .. } => 4,
@@ -805,7 +788,7 @@ mod tests {
 
     use super::*;
     use crate::boot_keyboard::{BootKeyboard, find_boot_keyboard};
-    use crate::request::SET_ADDRESS;
+    use crate::request::SET_BUS_ADDRESS;
 
     /// QEMU's `usb-kbd` device descriptor, as the device sends it (`hw/usb/dev-hid.c`).
     const QEMU_KEYBOARD_DEVICE: [u8; 18] = [
@@ -830,7 +813,7 @@ mod tests {
 
     impl<'a> Device<'a> {
         fn answer(&self, packet: &SetupPacket) -> &'a [u8] {
-            if packet.request == SET_ADDRESS {
+            if packet.request == SET_BUS_ADDRESS {
                 return &[];
             }
             let index = usize::from(packet.value & 0xff);
@@ -888,7 +871,7 @@ mod tests {
         let mut transfers = Vec::new();
         let (enumerated, configuration) =
             run(plan(Speed::Full), &qemu_keyboard(), &mut transfers).unwrap();
-        assert_eq!(enumerated.address, 5);
+        assert_eq!(enumerated.bus_address, 5);
         assert_eq!(enumerated.control_maximum_packet_bytes, 8);
         assert_eq!(
             enumerated.device,
@@ -917,7 +900,7 @@ mod tests {
             .iter()
             .map(|t| {
                 (
-                    t.address,
+                    t.bus_address,
                     t.maximum_packet_bytes,
                     t.setup_packet.to_le_bytes(),
                 )
@@ -970,17 +953,20 @@ mod tests {
     /// Only addresses 1 to 127 are accepted, and the plan's address is the one `SET_ADDRESS`
     /// carries and every later transfer goes to.
     #[test]
-    fn only_an_assignable_address_is_accepted() {
+    fn only_an_assignable_bus_address_is_accepted() {
         assert_eq!(Enumeration::new(Speed::Full, 0), None);
         assert_eq!(Enumeration::new(Speed::Full, 128), None);
         assert_eq!(Enumeration::new(Speed::Full, 255), None);
-        for address in [1, 127] {
+        for bus_address in [1, 127] {
             let mut transfers = Vec::new();
-            let enumeration = Enumeration::new(Speed::Full, address).unwrap();
+            let enumeration = Enumeration::new(Speed::Full, bus_address).unwrap();
             let (enumerated, _) = run(enumeration, &qemu_keyboard(), &mut transfers).unwrap();
-            assert_eq!(enumerated.address, address);
-            assert_eq!(transfers[1].setup_packet, SetupPacket::set_address(address));
-            assert!(transfers[2..].iter().all(|t| t.address == address));
+            assert_eq!(enumerated.bus_address, bus_address);
+            assert_eq!(
+                transfers[1].setup_packet,
+                SetupPacket::set_bus_address(bus_address)
+            );
+            assert!(transfers[2..].iter().all(|t| t.bus_address == bus_address));
         }
     }
 
@@ -997,7 +983,7 @@ mod tests {
         let mut enumeration = plan(Speed::Full).with_strings();
         for (n, reply) in replies.iter().enumerate() {
             let step = enumeration.step();
-            if step != EnumerationStep::SetAddress {
+            if step != EnumerationStep::SetBusAddress {
                 let short = &reply[..reply.len() - 1];
                 let refusal = enumeration.consume(short).unwrap_err();
                 assert_eq!(refusal.step, step, "step {n}");
@@ -1306,7 +1292,7 @@ mod tests {
                  size code 64 is not allowed at the device's speed",
             ),
             (
-                EnumerationStep::SetAddress,
+                EnumerationStep::SetBusAddress,
                 EnumerationErrorKind::NoConfiguration,
                 "while setting the address: the device offers no configuration",
             ),

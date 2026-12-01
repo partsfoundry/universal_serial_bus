@@ -26,18 +26,18 @@ specification, which every device speaks:
   (`control_packet_size_code`) and turns it into bytes for a given speed. `StringDescriptor` reads
   a string descriptor as UTF-16 code units.
 - `request` builds the standard setup packets `GET_DESCRIPTOR` (of any descriptor, and of a
-  string in a given language), `SET_ADDRESS` and `SET_CONFIGURATION`, with a
-  typed `bmRequestType` from which a class builds its own requests, and turns a setup packet into
-  its eight wire bytes and back.
+  string in a given language), `SET_ADDRESS` and `SET_CONFIGURATION`. Each carries a typed
+  `bmRequestType` from which a class builds its own requests, and a setup packet turns into its
+  eight wire bytes and back.
 - `enumeration` is the plan a host follows to enumerate any device, on a root port or behind a
-  hub: read the first eight bytes of the device descriptor at address 0 for the control
-  endpoint's packet size, `SET_ADDRESS`, then read the whole device descriptor, the configuration
-  header and the whole first configuration at the new address, and, if asked, the language list
-  and the manufacturer, product and serial number strings. `Enumeration` builds each control
-  transfer (`next_transfer`), checks each reply (`consume`), and ends in an `EnumeratedDevice` or
-  an `EnumerationError` naming the step that failed. It performs no transfer and keeps no time;
-  the caller's host controller driver carries the transfers and waits the intervals chapter 9
-  sets.
+  hub. It reads the first eight bytes of the device descriptor at address 0 for the control
+  endpoint's packet size, then sends `SET_ADDRESS`. At the new address it reads the whole device
+  descriptor, the configuration header and the whole first configuration. If asked, it then reads
+  the language list and the manufacturer, product and serial number strings. `Enumeration` builds
+  each control transfer (`next_transfer`), checks each reply (`consume`), and ends in an
+  `EnumeratedDevice` or an `EnumerationError` naming the step that failed. It performs no transfer
+  and keeps no time; the caller's host controller driver carries the transfers and waits the
+  intervals chapter 9 sets.
 
 Each device class is a module of its own. There is one today:
 
@@ -112,9 +112,9 @@ without strings, through up to nine steps, each answered by up to 20 bytes the s
 
 - `the_enumeration_step_is_total`: building each transfer and taking each reply never panic, a
   refusal names the step that was pending, and the plan ends within nine steps.
-- `no_request_reaches_a_nonzero_address_before_set_address`: every transfer before `SET_ADDRESS`
-  goes to address 0, `SET_ADDRESS` carries the plan's address and is issued once, and every
-  transfer after it goes to that address.
+- `no_request_reaches_a_nonzero_bus_address_before_it_is_assigned`: every transfer before
+  `SET_ADDRESS` goes to address 0, `SET_ADDRESS` carries the plan's address and is issued once,
+  and every transfer after it goes to that address.
 
 Two are about the boot keyboard's interface match:
 

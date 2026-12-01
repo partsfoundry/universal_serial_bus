@@ -12,8 +12,10 @@ const CLASS: u8 = 0x20;
 /// `bmRequestType` bits 4:0 = 1: addressed to an interface.
 const TO_INTERFACE: u8 = 0x01;
 
+/// The request that gives a device its address on the bus, which the specification names
 /// `SET_ADDRESS` (USB 2.0 Table 9-4).
-pub const SET_ADDRESS: u8 = 5;
+#[doc(alias = "SET_ADDRESS")]
+pub const SET_BUS_ADDRESS: u8 = 5;
 /// `GET_DESCRIPTOR` (USB 2.0 Table 9-4).
 pub const GET_DESCRIPTOR: u8 = 6;
 /// `SET_CONFIGURATION` (USB 2.0 Table 9-4).
@@ -262,26 +264,26 @@ impl SetupPacket {
         }
     }
 
-    /// `SET_ADDRESS` to `address` (USB 2.0 section 9.4.6), sent to the default address 0 while the
-    /// device still answers there. It has no data stage. The device takes the new address only
-    /// after the status stage completes, so the next request goes to `address`.
+    /// `SET_ADDRESS` to `bus_address` (USB 2.0 section 9.4.6), sent to the default address 0 while
+    /// the device still answers there. It has no data stage. The device takes the new address only
+    /// after the status stage completes, so the next request goes to `bus_address`.
     ///
     /// # Examples
     ///
     /// ```
     /// use universal_serial_bus_host::request::SetupPacket;
     ///
-    /// assert_eq!(SetupPacket::set_address(5).to_le_bytes(), [0, 5, 5, 0, 0, 0, 0, 0]);
+    /// assert_eq!(SetupPacket::set_bus_address(5).to_le_bytes(), [0, 5, 5, 0, 0, 0, 0, 0]);
     /// ```
-    pub const fn set_address(address: u8) -> SetupPacket {
+    pub const fn set_bus_address(bus_address: u8) -> SetupPacket {
         SetupPacket {
             request_type: RequestType::new(
                 Direction::HostToDevice,
                 RequestKind::Standard,
                 Recipient::Device,
             ),
-            request: SET_ADDRESS,
-            value: address as u16,
+            request: SET_BUS_ADDRESS,
+            value: bus_address as u16,
             index: 0,
             length: 0,
         }
@@ -434,8 +436,8 @@ mod tests {
     /// `SET_ADDRESS` carries the address in `wValue` and has no data stage; a string request
     /// carries its language in `wIndex`.
     #[test]
-    fn set_address_and_the_string_request_carry_their_values() {
-        let packet = SetupPacket::set_address(0x7f);
+    fn set_bus_address_and_the_string_request_carry_their_values() {
+        let packet = SetupPacket::set_bus_address(0x7f);
         assert_eq!(packet.to_le_bytes(), [0x00, 0x05, 0x7f, 0, 0, 0, 0, 0]);
         assert!(!packet.is_device_to_host());
         let string = SetupPacket::get_string_descriptor(3, 0x0407, 255);

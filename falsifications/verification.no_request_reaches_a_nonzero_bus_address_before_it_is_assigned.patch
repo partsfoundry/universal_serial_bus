@@ -1,9 +1,9 @@
-Falsifies `universal_serial_bus_host::verification::no_request_reaches_a_nonzero_address_before_set_address`.
+Falsifies `universal_serial_bus_host::verification::no_request_reaches_a_nonzero_bus_address_before_it_is_assigned`.
 
 The defect: `SET_ADDRESS` is sent to the address it assigns rather than to address 0, where the device
 still answers, so the device never sees it.
 
-Expected to fail: the harness's `assert!(transfer.address == DEFAULT_ADDRESS, "address 0 before SET_ADDRESS")`.
+Expected to fail: the harness's `assert!(transfer.bus_address == DEFAULT_BUS_ADDRESS, "address 0 before SET_ADDRESS")`.
 
 diff --git a/src/enumeration.rs b/src/enumeration.rs
 index c4ff80b..95f96c9 100644
@@ -12,9 +12,9 @@ index c4ff80b..95f96c9 100644
 @@ -470,7 +470,7 @@ impl Enumeration {
                  setup_packet: SetupPacket::get_descriptor(DEVICE, 0, FIRST_READ_BYTES),
              },
-             Stage::SetAddress => ControlTransfer {
--                address: DEFAULT_ADDRESS,
-+                address: self.address,
+             Stage::SetBusAddress => ControlTransfer {
+-                bus_address: DEFAULT_BUS_ADDRESS,
++                bus_address: self.bus_address,
                  maximum_packet_bytes: self.control_maximum_packet_bytes,
-                 setup_packet: SetupPacket::set_address(self.address),
+                 setup_packet: SetupPacket::set_bus_address(self.bus_address),
              },

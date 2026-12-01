@@ -8,8 +8,8 @@ use super::descriptor::{
     EndpointDescriptor, INTERFACE, InterfaceDescriptor, WalkedDescriptor, control_packet_size_code,
 };
 use super::enumeration::verification::{any_enumeration, any_speed};
-use super::enumeration::{DEFAULT_ADDRESS, Enumeration, MAXIMUM_ADDRESS, Progress};
-use super::request::SET_ADDRESS;
+use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, MAXIMUM_BUS_ADDRESS, Progress};
+use super::request::SET_BUS_ADDRESS;
 
 /// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface.patch`
 /// **The typed configuration walk never panics, and pairs each endpoint with the last interface
@@ -480,7 +480,8 @@ fn the_enumeration_step_is_total() {
                 "every step moves the plan on"
             );
             assert!(
-                next.address() == enumeration.address() && next.speed() == enumeration.speed(),
+                next.bus_address() == enumeration.bus_address()
+                    && next.speed() == enumeration.speed(),
                 "the plan keeps its address and speed"
             );
             assert!(
@@ -491,7 +492,7 @@ fn the_enumeration_step_is_total() {
         }
         Ok(Progress::Enumerated(device)) => {
             assert!(
-                device.address == enumeration.address(),
+                device.bus_address == enumeration.bus_address(),
                 "the device has the plan's address"
             );
             assert!(
@@ -504,7 +505,7 @@ fn the_enumeration_step_is_total() {
     }
 }
 
-/// Falsification: replayable `falsifications/verification.no_request_reaches_a_nonzero_address_before_set_address.patch`
+/// Falsification: replayable `falsifications/verification.no_request_reaches_a_nonzero_bus_address_before_it_is_assigned.patch`
 /// **No request goes to any address but 0 before `SET_ADDRESS`, and none but the plan's after
 /// it**, proven by induction over the steps. A plan begins only with an address from 1 to 127,
 /// at rank 0, sending to address 0. From any plan at all with such an address: at rank 0 or 1
@@ -515,61 +516,64 @@ fn the_enumeration_step_is_total() {
 /// to address 0. The unwind bound of 5 is the previous harness's.
 #[kani::proof]
 #[kani::unwind(5)]
-fn no_request_reaches_a_nonzero_address_before_set_address() {
+fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
     // The base: a plan begins only with an assignable address, at rank 0.
     let speed = any_speed();
-    let address: u8 = kani::any();
-    match Enumeration::new(speed, address) {
+    let bus_address: u8 = kani::any();
+    match Enumeration::new(speed, bus_address) {
         Some(begun) => {
             assert!(
-                address != DEFAULT_ADDRESS && address <= MAXIMUM_ADDRESS,
+                bus_address != DEFAULT_BUS_ADDRESS && bus_address <= MAXIMUM_BUS_ADDRESS,
                 "only an assignable address begins a plan"
             );
             assert!(
-                begun.rank() == 0 && begun.address() == address,
+                begun.rank() == 0 && begun.bus_address() == bus_address,
                 "a plan begins at its first step"
             );
         }
         None => assert!(
-            address == DEFAULT_ADDRESS || address > MAXIMUM_ADDRESS,
+            bus_address == DEFAULT_BUS_ADDRESS || bus_address > MAXIMUM_BUS_ADDRESS,
             "every assignable address begins a plan"
         ),
     }
 
     // The step: any plan whose address is assignable.
     let enumeration = any_enumeration();
-    let address = enumeration.address();
-    kani::assume(address != DEFAULT_ADDRESS && address <= MAXIMUM_ADDRESS);
+    let bus_address = enumeration.bus_address();
+    kani::assume(bus_address != DEFAULT_BUS_ADDRESS && bus_address <= MAXIMUM_BUS_ADDRESS);
     let transfer = enumeration.next_transfer();
-    let set_address = transfer.setup_packet.request == SET_ADDRESS
+    let set_bus_address = transfer.setup_packet.request == SET_BUS_ADDRESS
         && transfer.setup_packet.request_type.get() == 0;
     if enumeration.rank() < 2 {
         assert!(
-            transfer.address == DEFAULT_ADDRESS,
+            transfer.bus_address == DEFAULT_BUS_ADDRESS,
             "address 0 before SET_ADDRESS"
         );
         assert!(
-            set_address == (enumeration.rank() == 1),
+            set_bus_address == (enumeration.rank() == 1),
             "SET_ADDRESS is the second step"
         );
-        if set_address {
+        if set_bus_address {
             assert!(
-                transfer.setup_packet.value == u16::from(address),
+                transfer.setup_packet.value == u16::from(bus_address),
                 "SET_ADDRESS carries the plan's address"
             );
         }
     } else {
         assert!(
-            transfer.address == address,
+            transfer.bus_address == bus_address,
             "the new address after SET_ADDRESS"
         );
-        assert!(!set_address, "SET_ADDRESS once");
+        assert!(!set_bus_address, "SET_ADDRESS once");
     }
     let reply: [u8; 20] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= reply.len());
     if let Ok(Progress::Continue(next)) = enumeration.consume(&reply[..len]) {
-        assert!(next.address() == address, "a step keeps the address");
+        assert!(
+            next.bus_address() == bus_address,
+            "a step keeps the address"
+        );
         kani::cover!(next.rank() == 2, "a step reaches the new address");
     }
 }
