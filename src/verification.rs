@@ -7,6 +7,9 @@ use super::descriptor::{
     CONFIGURATION, ConfigurationHeader, ConfigurationWalk, Descriptors, DeviceDescriptor, ENDPOINT,
     EndpointDescriptor, INTERFACE, InterfaceDescriptor, WalkedDescriptor, control_packet_size_code,
 };
+use super::enumeration::verification::{any_enumeration, any_speed};
+use super::enumeration::{DEFAULT_ADDRESS, Enumeration, MAXIMUM_ADDRESS, Progress};
+use super::request::SET_ADDRESS;
 
 /// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface.patch`
 /// **The typed configuration walk never panics, and pairs each endpoint with the last interface
@@ -406,4 +409,167 @@ fn two_reports_produce_their_events_in_order() {
     }
     assert!(n >= modifier_events, "every flipped modifier has its event");
     assert!(n <= 20);
+}
+
+/// Falsification: replayable `falsifications/verification.the_device_descriptor_parser_is_total_and_reads_each_field_from_its_byte.patch`
+/// **The device descriptor parser never panics, accepts only a whole device descriptor, and reads
+/// each field from the byte USB 2.0 Table 9-8 gives it**, for every input of up to 20 bytes the
+/// solver can choose. Two bytes past the eighteen show that a longer reply is read from its start.
+#[kani::proof]
+fn the_device_descriptor_parser_is_total_and_reads_each_field_from_its_byte() {
+    let bytes: [u8; 20] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let Ok(device) = DeviceDescriptor::parse(&bytes[..len]) else {
+        return;
+    };
+    assert!(len >= 18, "a whole device descriptor");
+    assert!(bytes[0] >= 18 && bytes[1] == 1, "its length and type");
+    let word = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    assert!(device.usb_release_binary_coded_decimal == word(2), "bcdUSB");
+    assert!(device.class == bytes[4], "bDeviceClass");
+    assert!(device.subclass == bytes[5], "bDeviceSubClass");
+    assert!(device.protocol == bytes[6], "bDeviceProtocol");
+    assert!(
+        device.control_packet_size_code == bytes[7],
+        "bMaxPacketSize0"
+    );
+    assert!(device.vendor == word(8), "idVendor");
+    assert!(device.product == word(10), "idProduct");
+    assert!(
+        device.device_release_binary_coded_decimal == word(12),
+        "bcdDevice"
+    );
+    assert!(
+        device.manufacturer_string_index == bytes[14],
+        "iManufacturer"
+    );
+    assert!(device.product_string_index == bytes[15], "iProduct");
+    assert!(
+        device.serial_number_string_index == bytes[16],
+        "iSerialNumber"
+    );
+    assert!(device.configurations == bytes[17], "bNumConfigurations");
+}
+
+/// Falsification: replayable `falsifications/verification.the_enumeration_step_is_total.patch`
+/// **Every step of the plan is total, and the plan ends.** From any plan at all (every stage,
+/// every value in every field, reached by a run or not) and any reply of up to 20 bytes, the
+/// step, its transfer and the taking of the reply never panic. A refusal names the step that was
+/// pending. A plan that continues keeps its address, speed and string choice, and stands
+/// strictly further on (its rank, 0 to 8, rises), so no run from [`Enumeration::new`] takes more
+/// than nine steps. Twenty bytes hold the longest fixed reply, the device descriptor, and a
+/// configuration of up to twenty bytes, so every step can succeed; the covers check that a step
+/// continues and that one ends in a device.
+///
+/// **The unwind bound of 5** covers the plan's one loop, over the three strings, and its exit.
+#[kani::proof]
+#[kani::unwind(5)]
+fn the_enumeration_step_is_total() {
+    let enumeration = any_enumeration();
+    let step = enumeration.step();
+    // Built for its totality; the next harness checks where it goes.
+    let _ = enumeration.next_transfer();
+    let reply: [u8; 20] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= reply.len());
+    match enumeration.consume(&reply[..len]) {
+        Ok(Progress::Continue(next)) => {
+            assert!(
+                next.rank() > enumeration.rank(),
+                "every step moves the plan on"
+            );
+            assert!(
+                next.address() == enumeration.address() && next.speed() == enumeration.speed(),
+                "the plan keeps its address and speed"
+            );
+            assert!(
+                next.reads_strings() == enumeration.reads_strings(),
+                "the plan keeps its choice of strings"
+            );
+            kani::cover!(true, "a step continues");
+        }
+        Ok(Progress::Enumerated(device)) => {
+            assert!(
+                device.address == enumeration.address(),
+                "the device has the plan's address"
+            );
+            assert!(
+                enumeration.rank() >= 4,
+                "a plan ends only once it has read the configuration"
+            );
+            kani::cover!(true, "a step ends in a device");
+        }
+        Err(refusal) => assert!(refusal.step == step, "the refusal names its step"),
+    }
+}
+
+/// Falsification: replayable `falsifications/verification.no_request_reaches_a_nonzero_address_before_set_address.patch`
+/// **No request goes to any address but 0 before `SET_ADDRESS`, and none but the plan's after
+/// it**, proven by induction over the steps. A plan begins only with an address from 1 to 127,
+/// at rank 0, sending to address 0. From any plan at all with such an address: at rank 0 or 1
+/// (before the device has its address) the transfer goes to address 0, and the one at rank 1 is
+/// `SET_ADDRESS` carrying the plan's address; from rank 2 on the transfer goes to the plan's
+/// address and is never `SET_ADDRESS`. A step keeps the address, and the rank rises
+/// ([`the_enumeration_step_is_total`]), so `SET_ADDRESS` is issued once and nothing after it goes
+/// to address 0. The unwind bound of 5 is the previous harness's.
+#[kani::proof]
+#[kani::unwind(5)]
+fn no_request_reaches_a_nonzero_address_before_set_address() {
+    // The base: a plan begins only with an assignable address, at rank 0.
+    let speed = any_speed();
+    let address: u8 = kani::any();
+    match Enumeration::new(speed, address) {
+        Some(begun) => {
+            assert!(
+                address != DEFAULT_ADDRESS && address <= MAXIMUM_ADDRESS,
+                "only an assignable address begins a plan"
+            );
+            assert!(
+                begun.rank() == 0 && begun.address() == address,
+                "a plan begins at its first step"
+            );
+        }
+        None => assert!(
+            address == DEFAULT_ADDRESS || address > MAXIMUM_ADDRESS,
+            "every assignable address begins a plan"
+        ),
+    }
+
+    // The step: any plan whose address is assignable.
+    let enumeration = any_enumeration();
+    let address = enumeration.address();
+    kani::assume(address != DEFAULT_ADDRESS && address <= MAXIMUM_ADDRESS);
+    let transfer = enumeration.next_transfer();
+    let set_address = transfer.setup_packet.request == SET_ADDRESS
+        && transfer.setup_packet.request_type.get() == 0;
+    if enumeration.rank() < 2 {
+        assert!(
+            transfer.address == DEFAULT_ADDRESS,
+            "address 0 before SET_ADDRESS"
+        );
+        assert!(
+            set_address == (enumeration.rank() == 1),
+            "SET_ADDRESS is the second step"
+        );
+        if set_address {
+            assert!(
+                transfer.setup_packet.value == u16::from(address),
+                "SET_ADDRESS carries the plan's address"
+            );
+        }
+    } else {
+        assert!(
+            transfer.address == address,
+            "the new address after SET_ADDRESS"
+        );
+        assert!(!set_address, "SET_ADDRESS once");
+    }
+    let reply: [u8; 20] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= reply.len());
+    if let Ok(Progress::Continue(next)) = enumeration.consume(&reply[..len]) {
+        assert!(next.address() == address, "a step keeps the address");
+        kani::cover!(next.rank() == 2, "a step reaches the new address");
+    }
 }
