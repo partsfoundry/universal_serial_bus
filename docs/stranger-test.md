@@ -18,4 +18,11 @@ What a run is:
    not against the stranger.
 4. Record the date on the line below.
 
-Last run: none
+Last run: 2026-12-01
+
+Result of that run: the stranger reached a passing build, 40 unit tests and 27 documentation
+tests, the bare-metal builds, the minimum version, all 6 Kani proofs in about 6 minutes, one
+falsification patch and both fuzz targets. It built and ran a program of its own against the
+crate without reading any source file. Kani and the toolchains were already installed, so the run
+could not show whether the install steps work. It found one false claim and sixteen gaps, and
+[the run's record](stranger-test-run-2026-12-01.md) gives each one with its fix.

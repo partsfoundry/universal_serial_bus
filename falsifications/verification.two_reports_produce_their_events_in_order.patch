@@ -1,4 +1,4 @@
-Falsifies `usb::verification::two_reports_produce_their_events_in_order`.
+Falsifies `universal_serial_bus::verification::two_reports_produce_their_events_in_order`.
 
 The defect: `changes` reports the modifier bits from the highest to the lowest, so a chord that
 flips Left Control and Right Alt together arrives in the other order. Every event is still
@@ -9,21 +9,12 @@ Expected to fail: the harness's "modifiers first" assertion.
 diff --git a/src/boot_keyboard.rs b/src/boot_keyboard.rs
 --- a/src/boot_keyboard.rs
 +++ b/src/boot_keyboard.rs
-@@ -377,7 +377,7 @@
-     /// Whether the key at `position` changed.
-     fn has_changed_at(before: &BootReport, after: &BootReport, position: u8) -> bool {
-         if position < 8 {
--            return (before.modifiers ^ after.modifiers) & (1 << position) != 0;
-+            return (before.modifiers ^ after.modifiers) & (1 << (7 - position)) != 0;
-         }
-         // A key goes up when the earlier report holds it and the later one does not, and down
-         // the other way round. Only its first slot counts, so a usage a confused device reports
-@@ -394,13 +394,13 @@
+@@ -423,13 +423,13 @@ impl Changes {
      /// The change at `position`, which [`Changes::has_changed_at`] found changed.
      fn at(&self, position: u8) -> KeyChange {
          if position < 8 {
--            let action = if self.after.modifiers & (1 << position) != 0 {
-+            let action = if self.after.modifiers & (1 << (7 - position)) != 0 {
+-            let action = if self.held_after & (1 << position) != 0 {
++            let action = if self.held_after & (1 << (7 - position)) != 0 {
                  KeyAction::Press
              } else {
                  KeyAction::Release
@@ -34,3 +25,12 @@ diff --git a/src/boot_keyboard.rs b/src/boot_keyboard.rs
                  action,
              };
          }
+@@ -510,7 +510,7 @@ impl core::iter::FusedIterator for Changes {}
+ /// ```
+ pub fn changes(before: &BootReport, after: &BootReport) -> Changes {
+     let held_after = after.held_modifiers();
+-    let mut pending = u32::from(before.held_modifiers() ^ held_after);
++    let mut pending = u32::from((before.held_modifiers() ^ held_after).reverse_bits());
+     for position in 8..CHANGE_POSITIONS {
+         if Changes::has_changed_at(before, after, position) {
+             pending |= 1 << position;

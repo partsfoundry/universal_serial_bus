@@ -12,7 +12,8 @@ Most names match on their face (`F1` is `KEY_F1`); where they do not, the Usage 
 
 # This crate's choices
 
-The sources leave six things open, and this crate chose them:
+The sources leave six things open, and this crate chose them. Two of them, 0x74 and 0x86, are rows
+where Linux's table differs (below); the other four agree with it.
 
 - **Usage 0x32 (`Non-US # and ~`) is `KEY_BACKSLASH`.** The header has no key for it. The usage sits
   at Advanced Technology (AT) 101-key position 42, beside Return, and footnote 5 gives `\` and `|`
@@ -33,3 +34,18 @@ The sources leave six things open, and this crate chose them:
 - **0x82 to 0x84, the locking Caps, Num and Scroll Lock, have no code.** Footnote 12 says each
   is held in the report while the lock is on, so a press and a release would toggle a keymap
   twice for one change. Keyboards are expected to send the non-locking keys (0x39, 0x53, 0x47).
+
+# Where Linux differs
+
+Linux's `hid_keyboard[]` agrees with this table on 140 of its 144 rows. The four that differ are
+these, and in each the Usage Tables' name decides:
+
+- **0x74 `Execute`** has no code here and is `KEY_OPEN` there. `KEY_OPEN` is the Consumer page's
+  open command, and no header name matches Execute.
+- **0x76 `Menu`** is `KEY_MENU` here and `KEY_PROPS` there. The names match on their face.
+- **0x77 `Select`** is `KEY_SELECT` here and `KEY_FRONT` there. The names match on their face, and
+  Linux's table holds one byte per usage, which cannot hold `KEY_SELECT`, 353.
+- **0x86 `Keypad Equal Sign`** is `KEY_KPEQUAL` here and has no code there.
+
+Two of the four, 0x74 and 0x86, are among this crate's choices above; 0x76 and 0x77 are matches the
+names settle. The test `the_table_matches_its_linux_cross_check` records the comparison.

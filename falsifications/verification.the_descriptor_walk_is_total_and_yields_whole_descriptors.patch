@@ -1,4 +1,4 @@
-Falsifies `usb::verification::the_descriptor_walk_is_total_and_yields_whole_descriptors`.
+Falsifies `universal_serial_bus::verification::the_descriptor_walk_is_total_and_yields_whole_descriptors`.
 
 The defect: the walk checks only that a descriptor holds its own length and type, and no longer
 that an interface or endpoint descriptor holds its fixed layout. A two-byte endpoint descriptor is
@@ -10,7 +10,7 @@ Expected to fail: the harness's "it holds its fixed layout" assertion.
 diff --git a/src/descriptor.rs b/src/descriptor.rs
 --- a/src/descriptor.rs
 +++ b/src/descriptor.rs
-@@ -427,9 +427,6 @@
+@@ -541,9 +541,6 @@ impl<'a> Iterator for Descriptors<'a> {
              ENDPOINT => ENDPOINT_DESCRIPTOR_BYTES,
              _ => 2,
          };

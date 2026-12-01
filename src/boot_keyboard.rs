@@ -22,8 +22,8 @@
 //!   Linux-syscall-note). That header is an ABI: its numbers are the interface itself, and the
 //!   crate takes the numbers and the names, no text.
 //!
-//! [`evdev_code`] states the matches the Usage Tables settle and the six that are this crate's
-//! choices.
+//! [`evdev_code`] states the matches the Usage Tables settle, the six things the sources leave
+//! open and how this crate chose them, and the four rows where Linux's own table differs.
 //!
 //! # Cross-check
 //!
@@ -78,6 +78,10 @@ impl BootReport {
     /// (any slot holding [`ERROR_ROLL_OVER`] or the two other error usages, 2 and 3), which a
     /// driver must ignore rather than read as every key released. A buffer longer than eight bytes
     /// is accepted and its tail ignored.
+    ///
+    /// Byte 1 is not read. HID 1.11 Appendix B.1 reserves it for the keyboard maker's use, and
+    /// Appendix F.4 says the host shall disregard it, so a report differs from another only in
+    /// byte 0 and bytes 2 to 7.
     ///
     /// # Errors
     ///
@@ -166,6 +170,27 @@ impl BootReport {
     fn holds(&self, usage: u8) -> bool {
         usage != 0 && self.keys.contains(&usage)
     }
+
+    /// The modifier keys held, one bit each in the order of byte 0: a bit set in byte 0, or a
+    /// modifier usage (0xe0 to 0xe7) in a key slot. Some devices report a modifier as a bit and
+    /// as a usage at once, and it is still one key held.
+    pub(crate) fn held_modifiers(&self) -> u8 {
+        let mut held = self.modifiers;
+        for &usage in &self.keys {
+            if let Some(bit) = modifier_bit(usage) {
+                held |= 1 << bit;
+            }
+        }
+        held
+    }
+}
+
+/// The bit of byte 0 that a modifier usage (0xe0 to 0xe7) stands for, and `None` for any other
+/// usage.
+fn modifier_bit(usage: u8) -> Option<u8> {
+    usage
+        .checked_sub(FIRST_MODIFIER_USAGE)
+        .filter(|&bit| bit < 8)
 }
 
 /// **Usage id to evdev code**, for the keyboard page's usages 0x04 through 0x8b: the main block,
@@ -368,33 +393,37 @@ const CHANGE_POSITIONS: u8 = 20;
 pub struct Changes {
     before: BootReport,
     after: BootReport,
+    /// The modifiers the later report holds, from [`BootReport::held_modifiers`].
+    held_after: u8,
     /// One bit for each position still to yield: bits 0 to 7 are the modifier bits, 8 to 13 the
     /// earlier report's slots (releases) and 14 to 19 the later report's (presses).
     pending: u32,
 }
 
 impl Changes {
-    /// Whether the key at `position` changed.
+    /// Whether the key in the slot at `position`, 8 to 19, changed. The modifier positions, 0 to
+    /// 7, come from [`BootReport::held_modifiers`] in [`changes`].
     fn has_changed_at(before: &BootReport, after: &BootReport, position: u8) -> bool {
-        if position < 8 {
-            return (before.modifiers ^ after.modifiers) & (1 << position) != 0;
-        }
         // A key goes up when the earlier report holds it and the later one does not, and down
         // the other way round. Only its first slot counts, so a usage a confused device reports
-        // twice changes once.
+        // twice changes once. A modifier usage in a slot is left to the modifier positions, so a
+        // modifier reported both in byte 0 and in a slot changes once too.
         let (from, to, slot) = if position < 14 {
             (before, after, usize::from(position - 8))
         } else {
             (after, before, usize::from(position - 14))
         };
         let usage = from.keys[slot];
-        usage != 0 && !to.holds(usage) && !from.keys[..slot].contains(&usage)
+        usage != 0
+            && modifier_bit(usage).is_none()
+            && !to.holds(usage)
+            && !from.keys[..slot].contains(&usage)
     }
 
     /// The change at `position`, which [`Changes::has_changed_at`] found changed.
     fn at(&self, position: u8) -> KeyChange {
         if position < 8 {
-            let action = if self.after.modifiers & (1 << position) != 0 {
+            let action = if self.held_after & (1 << position) != 0 {
                 KeyAction::Press
             } else {
                 KeyAction::Release
@@ -450,6 +479,11 @@ impl core::iter::FusedIterator for Changes {}
 /// first is what a person did. Every usage the device reports is delivered, whether or not
 /// [`evdev_code`] knows it; the caller skips what it cannot map.
 ///
+/// A key is one change however a device reports it. A usage in two key slots of one report counts
+/// once. A modifier counts as held when its bit in byte 0 is set or its usage (0xe0 to 0xe7) is in
+/// a key slot, and it changes, at its modifier position, only when that answer changes: a device
+/// that reports left shift in byte 0 and as 0xe1 in a slot gives one press, not two.
+///
 /// At most twenty changes: eight modifiers, six releases, six presses. A caller that wants a
 /// callback writes `changes(&before, &after).for_each(...)`.
 ///
@@ -475,8 +509,9 @@ impl core::iter::FusedIterator for Changes {}
 /// # }
 /// ```
 pub fn changes(before: &BootReport, after: &BootReport) -> Changes {
-    let mut pending = 0;
-    for position in 0..CHANGE_POSITIONS {
+    let held_after = after.held_modifiers();
+    let mut pending = u32::from(before.held_modifiers() ^ held_after);
+    for position in 8..CHANGE_POSITIONS {
         if Changes::has_changed_at(before, after, position) {
             pending |= 1 << position;
         }
@@ -484,6 +519,7 @@ pub fn changes(before: &BootReport, after: &BootReport) -> Changes {
     Changes {
         before: *before,
         after: *after,
+        held_after,
         pending,
     }
 }
@@ -712,6 +748,32 @@ mod tests {
         assert_eq!(
             difference(&BootReport::RELEASED, &report(0, &[0x04, 0x04])),
             [(30, true)]
+        );
+    }
+
+    /// A modifier reported both in byte 0 and as its usage in a key slot is one key: one press,
+    /// in the modifier position, and one release. Moving it from one form to the other changes
+    /// nothing, and a modifier reported only in a slot is still a modifier. The usage after the
+    /// last modifier, 0xe8, is an ordinary key.
+    #[test]
+    fn a_modifier_in_a_key_slot_is_the_same_modifier() {
+        let both = report(0x02, &[0xe1, 0x04]); // left shift as a bit and as a usage, then a
+        assert_eq!(
+            usages(&BootReport::RELEASED, &both),
+            [(0xe1, true), (0x04, true)]
+        );
+        assert_eq!(
+            usages(&both, &BootReport::RELEASED),
+            [(0xe1, false), (0x04, false)]
+        );
+        assert_eq!(usages(&report(0x02, &[]), &report(0, &[0xe1])), []);
+        assert_eq!(
+            usages(&BootReport::RELEASED, &report(0, &[0xe7])),
+            [(0xe7, true)]
+        );
+        assert_eq!(
+            usages(&BootReport::RELEASED, &report(0, &[0xe8])),
+            [(0xe8, true)]
         );
     }
 
