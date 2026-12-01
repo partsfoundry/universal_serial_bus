@@ -15,8 +15,8 @@ controller.
 
 ## What it does
 
-The crate root, `descriptor`, `request` and `enumeration` hold chapter 9 of the USB 2.0
-specification, which every device speaks:
+The crate root, `descriptor`, `request`, `device_state` and `enumeration` hold chapter 9 of the
+USB 2.0 specification, which every device speaks:
 
 - `descriptor` parses the device descriptor, the configuration header, and the interface and
   endpoint descriptors. It walks a configuration one descriptor at a time (`Descriptors`), and one
@@ -29,6 +29,12 @@ specification, which every device speaks:
   string in a given language), `SET_ADDRESS` and `SET_CONFIGURATION`. Each carries a typed
   `bmRequestType` from which a class builds its own requests, and a setup packet turns into its
   eight wire bytes and back.
+- `device_state` tracks where a device stands in the six states of chapter 9: attached, powered,
+  default, address, configured and suspended. An event is power on or off, a reset, an
+  acknowledged `SET_ADDRESS` or `SET_CONFIGURATION`, a suspend or a resume.
+  `DeviceState::transition` takes the state and one `DeviceEvent` and answers the next state, or
+  a `TransitionError` for an event chapter 9 forbids or leaves unspecified in that state. Timing,
+  such as reset recovery, is the caller's.
 - `enumeration` is the plan a host follows to enumerate any device, on a root port or behind a
   hub. It reads the first eight bytes of the device descriptor at address 0 for the control
   endpoint's packet size, then sends `SET_ADDRESS`. At the new address it reads the whole device
@@ -37,9 +43,10 @@ specification, which every device speaks:
   each control transfer (`next_transfer`), checks each reply (`consume`), and ends in an
   `EnumeratedDevice` or an `EnumerationError` naming the step that failed. It performs no transfer
   and keeps no time; the caller's host controller driver carries the transfers and waits the
-  intervals chapter 9 sets.
+  intervals chapter 9 sets. The configuration it read is what each class module's match reads,
+  and a hub's port status gives the speed at which the plan begins for a device behind that hub.
 
-Each device class is a module of its own. There is one today:
+Each device class is a module of its own. There are six today:
 
 - `boot_keyboard`, a keyboard that speaks the Human Interface Device (HID) boot protocol. It finds
   the keyboard's interrupt endpoint, the direction `IN`, device to host, on the configuration walk
@@ -47,6 +54,42 @@ Each device class is a module of its own. There is one today:
   requests `SET_PROTOCOL` and `SET_IDLE`. It parses the eight-byte boot report and computes the
   difference of two reports as an iterator of press and release events in HID usages. `evdev_code`
   maps a usage to a Linux evdev key code, for a keymap that already reads those.
+- `boot_mouse`, a mouse that speaks the HID boot protocol. It finds the mouse's interrupt `IN`
+  endpoint on the configuration walk (`find_boot_mouse`) and refuses with its own error,
+  `BootMouseError`. It parses the boot report of at least three bytes: the buttons, then the moves
+  along X and Y as signed bytes (`MouseReport`). A host configures it with the keyboard
+  module's `set_boot_protocol` and `set_idle_forever`, which build the same requests for any boot
+  interface.
+- `hub`, a USB 2.0 hub, from chapter 11. It parses the hub descriptor (`HubDescriptor`): the port
+  count, how the hub switches power and reports over-current, how long a port takes to power up,
+  and which ports hold a device that cannot be unplugged. It builds the class requests
+  `GetHubDescriptor`, `GetHubStatus`, `GetPortStatus`, `SetPortFeature` and `ClearPortFeature`.
+  It parses the hub's and a port's status and change bits (`HubStatus`, `PortStatus`), and reads the
+  status change bitmap the hub's interrupt endpoint sends as an iterator of the hub and the ports
+  that changed. `find_hub` finds that endpoint on the configuration walk. Its refusals are
+  `HubError`. It refuses the USB 3 hub descriptor, and names the transaction translator fields a
+  high-speed hub carries without driving the translator.
+- `mass_storage`, a storage device on the bulk-only transport. It finds the interface's bulk `IN`
+  and bulk `OUT` endpoints on the configuration walk (`find_mass_storage`), reports the command set
+  the device names, and refuses with its own error, `MassStorageError`. It builds the transport's
+  class requests: Bulk-Only Mass Storage Reset, and the request for the highest logical unit number
+  (LUN), Get Max LUN. It builds the 31-byte command block wrapper that starts each command
+  (`CommandBlockWrapper`), and checks the 13-byte status that ends it against that command
+  (`check_status`). The commands themselves are the caller's: for nearly every device, the Small
+  Computer System Interface (SCSI) command set.
+- `human_interface_device`, any HID, with or without the boot protocol: a tablet, a game
+  controller, a keyboard's media keys. It finds the interface of class 3, the length of its report
+  descriptor and its interrupt `IN` endpoint on the configuration walk
+  (`find_human_interface_device`), and refuses with its own error, `HumanInterfaceDeviceError`. It
+  builds the request that fetches the report descriptor (`get_report_descriptor`) and reads the
+  report descriptor one item at a time (`items`). `main_items` parses it into its main items: each
+  field of a report with the global and local state in effect at it (`ReportField`), and the
+  collections around them. Refusals are `ReportDescriptorError`.
+- `communications_device`, a serial port on the communications device class (CDC) abstract
+  control model (ACM), such as a microcontroller's console. `find_abstract_control_model` finds its
+  communications and data interfaces and their three endpoints, and refuses with
+  `CommunicationsDeviceError`. It builds the four class requests, reads and writes the line coding
+  (`LineCoding`), and reads the `SERIAL_STATE` notification (`SerialState`).
 
 ## EXAMPLES
 
@@ -83,10 +126,72 @@ fn main() -> Result<(), BootKeyboardError> {
 }
 ```
 
+Track a device through enumeration, and refuse a request chapter 9 does not allow:
+
+```rust
+use universal_serial_bus_host::device_state::{DeviceEvent, DeviceState, TransitionError};
+
+fn main() -> Result<(), TransitionError> {
+    let mut state = DeviceState::Attached;
+    for event in [
+        DeviceEvent::PowerOn,
+        DeviceEvent::Reset,
+        DeviceEvent::SetAddress { bus_address: 5 },
+        DeviceEvent::SetConfiguration { value: 1 },
+    ] {
+        state = state.transition(event)?;
+    }
+    assert_eq!(state.bus_address(), Some(5));
+
+    // A configured device takes no new address until it is deconfigured.
+    assert_eq!(
+        state.transition(DeviceEvent::SetAddress { bus_address: 6 }),
+        Err(TransitionError::BusAddressWhileConfigured)
+    );
+    let deconfigured = state.transition(DeviceEvent::SetConfiguration { value: 0 })?;
+    assert!(matches!(deconfigured, DeviceState::Addressed { .. }));
+    Ok(())
+}
+```
+
+Read a hub's descriptor. Its status change bitmap says which port changed; then read that port's
+status:
+
+```rust
+use core::num::NonZeroU8;
+use universal_serial_bus_host::hub::{
+    HubDescriptor, HubError, PortChange, PortFeature, PortStatus, StatusChange, clear_port_change,
+    get_port_status, set_port_feature,
+};
+
+fn main() -> Result<(), HubError> {
+    // QEMU's eight-port `usb-hub`, as it answers `GetHubDescriptor`.
+    let hub = HubDescriptor::parse(&[0x0a, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff])?;
+    assert_eq!(hub.ports, 8);
+
+    // A keyboard is plugged into port 3: the interrupt endpoint sends bit 3.
+    let changed: Vec<StatusChange> = hub.status_changes(&[0x08, 0x00])?.collect();
+    let port = NonZeroU8::new(3).unwrap();
+    assert_eq!(changed, [StatusChange::Port(port)]);
+
+    // The host sends `get_port_status(port)`, and the hub answers connected and powered.
+    assert_eq!(get_port_status(port).to_le_bytes(), [0xa3, 0, 0, 0, 3, 0, 4, 0]);
+    let status = PortStatus::parse(&[0x01, 0x01, 0x01, 0x00])?;
+    assert!(status.is_connected() && status.has_changed(PortChange::Connection));
+
+    // Acknowledge the change, then reset the port so the device answers at address 0.
+    let _acknowledge = clear_port_change(port, PortChange::Connection);
+    let _reset = set_port_feature(port, PortFeature::Reset);
+    Ok(())
+}
+```
+
 ## What is proven
 
-Eleven [Kani](https://github.com/model-checking/kani) harnesses, in `src/verification.rs`. Each
-proof holds for every input up to the bound it names. Five are about chapter 9's descriptors:
+Twenty-seven [Kani](https://github.com/model-checking/kani) harnesses: fourteen in
+`src/verification.rs`, and each later module's in a `verification` module at the end of its own
+file. Each proof holds for every input up to the bound it names. Five are about the descriptors of
+chapter 9:
 
 - `the_header_parsers_are_total`: for every byte string of up to 20 bytes, the device descriptor,
   configuration header, interface descriptor and endpoint descriptor parsers and
@@ -116,40 +221,33 @@ without strings, through up to nine steps, each answered by up to 20 bytes the s
   `SET_ADDRESS` goes to address 0, `SET_ADDRESS` carries the plan's address and is issued once,
   and every transfer after it goes to that address.
 
-Two are about the boot keyboard's interface match:
+Two are about the device states of chapter 9, and need no bound, since every state and event is
+in the proof:
 
-- `the_boot_keyboard_match_is_total_and_accepts_only_an_interrupt_in`: for every configuration of
-  up to 25 bytes, `find_boot_keyboard` never panics, and what it accepts is an interrupt `IN`
-  endpoint numbered above zero.
-- `two_boot_keyboard_interfaces_are_matched_as_two`: the same fixed 41-byte shape, with every
-  `wTotalLength` up to 41 and the buffer cut at every length. The match answers only an endpoint of
-  a boot keyboard interface at alternate setting 0, and a refusal names a boot interface the
-  configuration holds. A buffer shorter than its `wTotalLength` is refused as
-  `DescriptorError::Incomplete`.
+- `the_transition_is_total_and_refuses_what_chapter_9_refuses`: for every state and event,
+  `DeviceState::transition` never panics. It accepts a request only in default, address or
+  configured, and refuses `SET_ADDRESS` above 127 or to a configured device and
+  `SET_CONFIGURATION` to a device in default. A power loss ends in attached, a reset in default,
+  and a resume in the state the suspend left.
+- `configured_is_entered_only_when_addressed`: one event moves a device into configured, awake or
+  suspended, only from address, and a device starts in attached. By induction, no sequence of
+  events of any length reaches configured without passing through address.
 
-Two are about the boot report:
-
-- `two_reports_produce_a_bounded_number_of_events`: for every pair of eight-byte reports,
-  `changes` yields at most twenty changes.
-- `two_reports_produce_their_events_in_order`: for every pair of reports, modifiers come first in
-  bit order, one event for each modifier whose held state changed. A report holds a modifier when
-  byte 0 sets its bit or a key slot carries its usage. Releases follow, then presses, each naming a
-  usage other than a modifier held in exactly one of the two reports.
+The other eighteen are about the class modules: two each about the boot keyboard's match, the
+boot report and the boot mouse, and three each about the hub, mass storage, any human interface
+device and a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
-one is what a real composite device sends. The unit tests walk several, and a fuzz target in
-`fuzz/` reaches the rest. The converse of the report proof, that every key which changed produces an
-event, has tests and no proof.
+one is what a real composite device sends; unit tests and a fuzz target in `fuzz/` reach those. The
+converse of the report proof, that every key which changed produces an event, has tests and no
+proof.
 
 The usage table of `evdev_code` takes its usages and names from the USB Implementers Forum's
 HID Usage Tables 1.5 and its numbers from the `KEY_*` names of Linux's `input-event-codes.h`, an
 Application Binary Interface (ABI) header. It copies no driver text. A unit test compares the table
 with Linux's `hid_keyboard[]` as a cross-check only: the table agrees on 140 of its 144 rows. The
-four that differ are 0x74 `Execute` (no code here, `KEY_OPEN` there), 0x76 `Menu` (`KEY_MENU`
-here, `KEY_PROPS` there), 0x77 `Select` (`KEY_SELECT` here, `KEY_FRONT` there) and 0x86
-`Keypad Equal Sign` (`KEY_KPEQUAL` here, no code there). In each the Usage Tables' name decides.
-Separately, `evdev_code` lists six things the sources leave open and how this crate chose them;
-two of those, 0x74 and 0x86, are among the four rows above, and the rest agree with Linux.
+test names the four that differ, and in each the Usage Tables' name decides. `evdev_code` lists six
+things the sources leave open and how this crate chose them.
 
 ## Building and testing
 
@@ -165,65 +263,22 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 
 ### Running the proofs
 
-The proofs need Kani, which `rustup` does not install. Install it once, with network access,
-since the setup step downloads a model checker:
-
-```sh
-cargo install --locked \
-  kani-verifier --version 0.68.0
-cargo kani setup
-```
-
-CI uses version 0.68.0, and another version may verify differently.
-
-Then `cargo kani`, from the crate's directory, runs all eleven harnesses. On a Linux `x86_64` host that
-takes about 10 minutes and peaks near 2.2 gigabytes of memory. To run one harness, give its full
-path and `--exact`:
-
-```sh
-cargo kani --harness verification::the_header_parsers_are_total --exact
-```
-
-A passing run prints several lines that look alarming. Expect all of them:
-
-- `warning: use of an unstable feature`, about `#![feature(register_tool)]`, which Kani sets.
-- `warning: Found the following unsupported constructs`, followed by "Verification will fail if
-  one or more of these constructs is reachable". A run that ends in `VERIFICATION:- SUCCESSFUL`
-  never reached them.
-- Hundreds of `aborting path on assume(false)` lines. They mark paths that a harness's assumptions
-  rule out.
-- Checks described as unreachable code. They report code that cannot run, and none is a failure.
-- Checks, one or more in each harness, described as `internal error: entered unreachable code`, in
-  `kani::rustc_intrinsics::ToISize`, inside Kani's own library. Each reads `Status: SUCCESS`: the
-  description names what the check guards, and the check passed.
-- Source paths under `/home/runner/.rustup`, a directory that does not exist on your machine. They
-  come from the toolchain Kani ships.
-
-Trust the last line of the run: `Complete - 11 successfully verified harnesses, 0 failures, 11 total.`
-
-### Running one falsification patch
-
-```sh
-patch -p1 --no-backup-if-mismatch < falsifications/verification.the_header_parsers_are_total.patch
-cargo kani --harness verification::the_header_parsers_are_total --exact   # ends VERIFICATION:- FAILED
-git checkout -- src
-```
-
-The harness name is the part of the patch's file name after `verification.`. The run ends with
-`Complete - 0 successfully verified harnesses, 1 failures, 1 total.`. Which checks fail depends on
-what the harness proves. A harness with assertions fails at the assertion the patch breaks, and the
-failed check carries the assertion's message. A harness that proves only that a function never
-panics, such as `the_header_parsers_are_total`, has no assertion of its own. Its patch removes a
-length check, so the failed checks are the panics that check prevented. Here they are many checks
-described as `index out of bounds: the length is less than or equal to the given index`, at the
-line the patch exposed. `git checkout -- src` reverts the patch.
+The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
+crate's directory, runs all twenty-seven harnesses. On a Linux `x86_64` host that takes about 20
+minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
+says how to install Kani, run one harness, read the warnings of a passing run and replay a
+falsification patch.
 
 ### Fuzzing
 
-Two cargo-fuzz targets in `fuzz/`, which the crates.io package leaves out, reach what the proofs
+Three cargo-fuzz targets in `fuzz/`, which the crates.io package leaves out, reach what the proofs
 bound. `universal_serial_bus_host_configuration` feeds arbitrary bytes to the descriptor parsers,
-the configuration walk and the boot keyboard match. `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report
-parser and `changes`. They need cargo-fuzz and a nightly toolchain. From the repository root:
+the configuration walk, the boot keyboard, boot mouse, hub, mass storage, human interface device
+and serial port matches, the hub descriptor and status parsers and the status change bitmap reader.
+`universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report parser
+and `changes`, and `universal_serial_bus_host_report_descriptor` feeds an arbitrary report
+descriptor to the item reader and the main item parser. They need cargo-fuzz and a nightly
+toolchain. From the repository root:
 
 ```sh
 cargo install --locked cargo-fuzz
@@ -232,19 +287,29 @@ cargo +nightly fuzz run universal_serial_bus_host_configuration -- -max_total_ti
 
 Without `-max_total_time` a target runs until it finds a crash or you stop it. Each target keeps
 its inputs in `fuzz/corpus/<target>/` and a crashing input in `fuzz/artifacts/<target>/`; git
-ignores both. The weekly fuzz job runs both targets for a bounded time.
+ignores both. The weekly fuzz job runs every target for a bounded time.
 
 ## BUGS
 
-- One device class: the crate has the boot keyboard module and no other. It does not track a
-  device's states (attached, powered, default, addressed, configured) and has no hub class.
+- Six device classes: the crate has the boot keyboard, boot mouse, hub, mass storage, human
+  interface device and serial port modules and no other.
 - Enumeration reads the first configuration only, and choosing among several is the caller's. It
   checks the configuration's length and header but does not walk the descriptors beneath it, so
   a defect there reaches the class module that walks it. It reads strings in the first language
   the device lists, and does not decode them.
+- Device states without timing: `device_state` takes a request as an event only once the device
+  has acknowledged it, and does not check a `SET_CONFIGURATION` value against the device's
+  configuration descriptors. It does not wait out reset recovery or the settle time after
+  `SET_ADDRESS`, and models no device detached from its port: a caller drops the state then.
+- A USB 2.0 hub only: `HubDescriptor::parse` refuses the USB 3 hub descriptor as
+  `HubError::SuperSpeedHub`, and nothing reads a USB 3 port's status. The hub module builds no
+  transaction translator request and selects no alternate setting, so a hub with a translator per
+  port runs with one shared translator. It reads no `PortPwrCtrlMask`, builds neither the port test
+  nor the port indicator request, and leaves power budgeting and the timing of power-on and reset
+  to the host.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
-  subclass 1, protocol 1), parses no HID report descriptor, and refuses a device with no boot
-  interface as `BootKeyboardError::NoBootKeyboard`.
+  subclass 1, protocol 1), parses no HID report descriptor (`human_interface_device` reads one), and
+  refuses a device with no boot interface as `BootKeyboardError::NoBootKeyboard`.
 - One keyboard: `find_boot_keyboard` answers the first endpoint, in the order the device sent
   them, that is interrupt `IN`, numbered above 0, at least eight bytes wide and beneath a boot
   keyboard interface at alternate setting 0. The match passes over a boot keyboard interface with
@@ -255,8 +320,32 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
 - No lock state and no light-emitting diodes (LEDs): the crate reports the lock keys as key presses,
   keeps no Caps Lock or Num Lock state and builds no request that sets a keyboard's LEDs.
 
+- Boot mouse only: `find_boot_mouse` finds a mouse by its interface triple (class 3, subclass 1,
+  protocol 2) at alternate setting 0, as `find_boot_keyboard` finds a keyboard. A device with no
+  boot mouse interface, a tablet among them, is refused as `BootMouseError::NoBootMouse`.
+  `MouseReport` reads the three bytes the boot protocol promises. A wheel, and buttons past the
+  third, are the device's own bytes and bits, which the caller reads from the buffer itself.
+- Bulk-only transport only: `find_mass_storage` finds an interface of class 8 and protocol 0x50
+  at alternate setting 0. A device that offers only the USB Attached SCSI protocol, or the older
+  control, bulk and interrupt transport, is refused as `MassStorageError::NoBulkOnlyInterface`.
+- Report layouts, not report values: `main_items` gives each field's size, count, usages and
+  limits in order, and leaves it to the caller to add up the bit offsets within each report and to
+  read values out of a report. It refuses a `Delimiter`, which offers alternative usages, and a
+  long item. It bounds what the specification leaves open: 32 usages before one main item, 16
+  nested collections and 4 pushed global states.
+- A serial port only: `find_abstract_control_model` takes class 2, subclass 2 and protocols 0 to
+  6, with the header functional descriptor first and the data interface after the communications
+  interface. It refuses network functions and vendor serial chips. Of the notifications, it reads
+  only `SERIAL_STATE`.
+- The transport, not the commands: the crate builds and checks the wrappers around a command and
+  reads no SCSI. Reset recovery's halt clearing, and retries, are the caller's.
+
 The references are the USB 2.0 and 3.2 specifications for the descriptors and requests, and the HID
-1.11 specification and Usage Tables 1.5 for the boot keyboard.
+1.11 specification and Usage Tables 1.5 for the boot keyboard, the boot mouse and any human
+interface device. The hub module follows chapter 11 of USB 2.0, and its unit tests replay a session
+captured from QEMU's `usb-hub`. Mass storage follows the Mass Storage Class Specification Overview
+1.4 and Bulk-Only Transport 1.0. The serial port follows CDC 1.2 and its subclass specification for
+public switched telephone network (PSTN) devices 1.2.
 
 ## Minimum Rust version
 

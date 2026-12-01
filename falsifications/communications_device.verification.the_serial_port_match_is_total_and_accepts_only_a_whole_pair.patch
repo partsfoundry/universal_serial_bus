@@ -1,0 +1,23 @@
+Falsifies `universal_serial_bus_host::communications_device::verification::the_serial_port_match_is_total_and_accepts_only_a_whole_pair`.
+
+The defect: the match takes the first data interface after the communications interface without
+checking its number against the union, so it pairs the serial port's control with another
+function's data interface.
+
+Expected to fail: the harness's `"the data interface the union names"` assertion. Kani 0.68.0
+describes it with its placeholder for a message it cannot format, at the line of that assertion.
+
+diff --git a/src/communications_device.rs b/src/communications_device.rs
+index 66fbb07..c83cd3e 100644
+--- a/src/communications_device.rs
++++ b/src/communications_device.rs
+@@ -403,8 +403,7 @@
+                     }
+                     State::Waiting(ready)
+                         if interface.class == CLASS_DATA
+-                            && interface.alternate_setting == 0
+-                            && interface.number == ready.data_interface =>
++                            && interface.alternate_setting == 0 =>
+                     {
+                         State::Data(ready, None, None)
+                     }

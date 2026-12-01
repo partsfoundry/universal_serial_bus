@@ -1,0 +1,22 @@
+Falsifies `universal_serial_bus_host::mass_storage::verification::the_command_block_wrapper_is_built_exactly_as_section_five_one_lays_it_out`.
+
+The defect: the length check is off by one and lets a 17-byte command block through, so the
+builder copies it into the 16-byte field it cannot fit.
+
+Expected to fail: the slice index check in the copy of the command block, where the 17-byte
+block meets the 16-byte field. Kani describes it with its placeholder message for a message
+formatted at run time.
+
+diff --git a/src/mass_storage.rs b/src/mass_storage.rs
+index b9ebecf..63574a9 100644
+--- a/src/mass_storage.rs
++++ b/src/mass_storage.rs
+@@ -395,7 +395,7 @@
+         command_block: &[u8],
+     ) -> Option<CommandBlockWrapper> {
+         if command_block.is_empty()
+-            || command_block.len() > MAXIMUM_COMMAND_BLOCK_BYTES
++            || command_block.len() > MAXIMUM_COMMAND_BLOCK_BYTES + 1
+             || logical_unit > MAXIMUM_LOGICAL_UNIT
+         {
+             return None;

@@ -1,0 +1,21 @@
+Falsifies `universal_serial_bus_host::boot_mouse::verification::the_boot_mouse_match_is_total_and_accepts_only_an_interrupt_in`.
+
+The defect: the endpoint filter stops checking the direction, so an interrupt OUT endpoint under a
+boot mouse interface is returned as the mouse's input endpoint.
+
+Expected to fail: the harness's `assert!(m.endpoint & 0x80 != 0, "an IN endpoint")`, its only
+failed check. Kani 0.68.0 describes it with its placeholder for a message it cannot format, at the
+line of that assertion.
+
+diff --git a/src/boot_mouse.rs b/src/boot_mouse.rs
+index 42746df..6f0d578 100644
+--- a/src/boot_mouse.rs
++++ b/src/boot_mouse.rs
+@@ -203,7 +203,6 @@ pub fn find_boot_mouse(configuration: &[u8]) -> Result<BootMouse, BootMouseError
+                 ..
+             } if is_boot_mouse(&interface)
+                 && endpoint.transfer_type() == TransferType::Interrupt
+-                && endpoint.direction() == Direction::DeviceToHost
+                 && endpoint.number() != 0 =>
+             {
+                 if endpoint.maximum_packet_bytes < MINIMUM_REPORT_BYTES as u16 {

@@ -9,6 +9,7 @@ use super::descriptor::{
 };
 use super::enumeration::verification::{any_enumeration, any_speed};
 use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, MAXIMUM_BUS_ADDRESS, Progress};
+use super::hub::{HubDescriptor, HubStatus, PortStatus, StatusChange, find_hub};
 use super::request::SET_BUS_ADDRESS;
 
 /// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface.patch`
@@ -576,4 +577,92 @@ fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
         );
         kani::cover!(next.rank() == 2, "a step reaches the new address");
     }
+}
+
+/// Falsification: replayable `falsifications/verification.the_hub_parsers_are_total.patch`
+/// **The hub descriptor, port status and hub status parsers are total**, for every buffer of up
+/// to 39 bytes the solver can choose. 39 is the header of 7 bytes and the longest
+/// `DeviceRemovable` bitmap, 32 bytes for 255 ports, so every port count the hub can declare is
+/// read against a buffer long enough to hold its bitmap and against every shorter one.
+#[kani::proof]
+fn the_hub_parsers_are_total() {
+    let bytes: [u8; 39] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let descriptor = HubDescriptor::parse(&bytes[..len]);
+    let _ = PortStatus::parse(&bytes[..len]);
+    let _ = HubStatus::parse(&bytes[..len]);
+    // Not vacuous: the widest hub is read whole.
+    kani::cover!(matches!(descriptor, Ok(hub) if hub.ports == 255));
+}
+
+/// Falsification: replayable `falsifications/verification.the_status_change_bitmap_names_no_port_past_the_count.patch`
+/// **The status change bitmap reader never names a port past the hub's port count**, for every
+/// hub of up to 15 ports and every bitmap of up to 3 bytes the solver can choose. What it names
+/// is in ascending order, the hub first, and is every set bit of the bitmap's first
+/// [`HubDescriptor::status_change_bytes`] bytes: none is dropped. 15 ports put the last port at
+/// every place in its byte, in a bitmap of one byte and of two, and the third byte is a tail the
+/// reader must ignore. A wider hub repeats the same byte arithmetic further along.
+///
+/// **The unwind bound of 18** covers the `for` loop over at most 16 changes, one for the hub and
+/// one for each port, plus the call that ends it; the loop inside each call reads at most the
+/// three bytes. Kani checks the bound.
+#[kani::proof]
+#[kani::unwind(18)]
+fn the_status_change_bitmap_names_no_port_past_the_count() {
+    let ports: u8 = kani::any();
+    kani::assume((1..=15).contains(&ports));
+    let hub = HubDescriptor::parse(&[11, 0x29, ports, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+    let bitmap: [u8; 3] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bitmap.len());
+    let Ok(changes) = hub.status_changes(&bitmap[..len]) else {
+        return;
+    };
+    let mut last: Option<u8> = None;
+    let mut named: u32 = 0;
+    let mut reached_last_port = false;
+    for change in changes {
+        let number = match change {
+            StatusChange::Hub => 0,
+            StatusChange::Port(port) => port.get(),
+        };
+        assert!(number <= ports, "never a port past the count");
+        assert!(
+            last.is_none_or(|last| last < number),
+            "ascending, each once"
+        );
+        last = Some(number);
+        named += 1;
+        reached_last_port |= number == ports;
+    }
+    let set: u32 = bitmap[..hub.status_change_bytes()]
+        .iter()
+        .map(|byte| byte.count_ones())
+        .sum();
+    assert!(named == set, "every set bit is named");
+    // Not vacuous: a change on the last port is read.
+    kani::cover!(reached_last_port);
+}
+
+/// Falsification: replayable `falsifications/verification.the_hub_match_is_total_and_accepts_only_an_interrupt_in.patch`
+/// **The hub match never panics, and anything it accepts is an interrupt `IN` endpoint that can
+/// carry a bitmap**, for every configuration of up to 25 bytes the solver can choose. The bound
+/// of 25 bytes and the unwind bound of 11 are those of
+/// `the_boot_keyboard_match_is_total_and_accepts_only_an_interrupt_in`, for the same reasons: 25
+/// bytes is the shortest configuration that holds an endpoint after an interface.
+#[kani::proof]
+#[kani::unwind(11)]
+fn the_hub_match_is_total_and_accepts_only_an_interrupt_in() {
+    let bytes: [u8; 25] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let found = find_hub(&bytes[..len]);
+    if let Ok(hub) = found {
+        assert!(hub.endpoint & 0x80 != 0, "an IN endpoint");
+        assert!(hub.endpoint & 0x0f != 0, "never endpoint zero");
+        assert!(hub.maximum_packet_bytes >= 1, "room for a bitmap");
+    }
+    // Not vacuous: some 25-byte configuration is accepted.
+    kani::cover!(found.is_ok());
 }

@@ -21,9 +21,8 @@
 //! step that failed. It performs no transfer and keeps no time: the caller's host controller
 //! driver carries each transfer, waits the intervals chapter 9 sets (the reset recovery, the two
 //! milliseconds after `SET_ADDRESS`), and hands each reply back. Then the caller picks a class
-//! module, or none, by walking the configuration it read with
-//! [`ConfigurationWalk`](crate::descriptor::ConfigurationWalk), and selects the configuration with
-//! [`SetupPacket::set_configuration`].
+//! module, or none, for the configuration it read ([`EnumeratedDevice`] names each module's
+//! match), and selects the configuration with [`SetupPacket::set_configuration`].
 //!
 //! The plan reads configuration index 0, the first, and goes no further: choosing among several
 //! configurations is the caller's.
@@ -32,11 +31,11 @@
 //!
 //! The plan is the same for a device on a root port and one on a hub's port. Once the hub has
 //! reset the port and reported it enabled, the device answers at address 0 with the speed the
-//! hub's port status names, and the caller begins a new [`Enumeration`] at that speed. Routing
-//! each transfer to that port (a route string, or split transactions through a hub's transaction
-//! translator) is the host controller driver's, and is no part of the plan. Only one device may
-//! answer at address 0 at a time, so a host enumerates one port's device to the end of
-//! `SET_ADDRESS` before it resets the next.
+//! hub's port status names ([`PortStatus::speed`](crate::hub::PortStatus::speed)), and the caller
+//! begins a new [`Enumeration`] at that speed. Routing each transfer to that port (a route
+//! string, or split transactions through a hub's transaction translator) is the host controller
+//! driver's, and is no part of the plan. Only one device may answer at address 0 at a time, so a
+//! host enumerates one port's device to the end of `SET_ADDRESS` before it resets the next.
 
 use crate::descriptor::{
     CONFIGURATION, CONFIGURATION_HEADER_BYTES, ConfigurationHeader, DEVICE,
@@ -214,6 +213,31 @@ pub struct ControlTransfer {
 /// The device is in the address state; [`SetupPacket::set_configuration`] with
 /// `configuration.value` configures it. Only [`Enumeration::consume`] builds one, and a later
 /// release may add a field, so a pattern on it ends in `..`.
+///
+/// # Its class module
+///
+/// Each class module's match reads the configuration's bytes unchanged:
+/// [`find_hub`](crate::hub::find_hub) for a hub, whose ports the caller then powers, resets and
+/// enumerates in turn; [`find_boot_keyboard`](crate::boot_keyboard::find_boot_keyboard) and
+/// [`find_boot_mouse`](crate::boot_mouse::find_boot_mouse) for the boot protocol;
+/// [`find_human_interface_device`](crate::human_interface_device::find_human_interface_device)
+/// for any human interface device; [`find_mass_storage`](crate::mass_storage::find_mass_storage)
+/// for a disk on the bulk-only transport; and
+/// [`find_abstract_control_model`](crate::communications_device::find_abstract_control_model) for
+/// a serial port. A device none of them accepts is still enumerated, and the caller walks its
+/// configuration with [`ConfigurationWalk`](crate::descriptor::ConfigurationWalk).
+///
+/// # Its state
+///
+/// A caller that tracks the device in [`DeviceState`](crate::device_state::DeviceState) begins
+/// the plan with the device in default, after
+/// [`DeviceEvent::PowerOn`](crate::device_state::DeviceEvent::PowerOn) and
+/// [`DeviceEvent::Reset`](crate::device_state::DeviceEvent::Reset). It applies
+/// [`DeviceEvent::SetAddress`](crate::device_state::DeviceEvent::SetAddress) with `bus_address`
+/// once the device acknowledges [`EnumerationStep::SetBusAddress`], which leaves it in the address
+/// state this value stands in, and
+/// [`DeviceEvent::SetConfiguration`](crate::device_state::DeviceEvent::SetConfiguration) with
+/// `configuration.value` once the device acknowledges the request that configures it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EnumeratedDevice {
@@ -786,8 +810,16 @@ mod tests {
     use std::string::ToString;
     use std::vec::Vec;
 
+    use core::num::NonZeroU8;
+
     use super::*;
     use crate::boot_keyboard::{BootKeyboard, find_boot_keyboard};
+    use crate::boot_mouse::find_boot_mouse;
+    use crate::communications_device::find_abstract_control_model;
+    use crate::device_state::{BusAddress, DeviceEvent, DeviceState};
+    use crate::hub::{HubDescriptor, PortStatus, StatusChange, find_hub};
+    use crate::human_interface_device::find_human_interface_device;
+    use crate::mass_storage::find_mass_storage;
     use crate::request::SET_BUS_ADDRESS;
 
     /// QEMU's `usb-kbd` device descriptor, as the device sends it (`hw/usb/dev-hid.c`).
@@ -1343,5 +1375,229 @@ mod tests {
             let error: &dyn core::error::Error = &refusal;
             assert!(error.source().is_none());
         }
+    }
+
+    /// A device descriptor of `class` whose control endpoint takes `control_packet_size_code`
+    /// bytes, with one configuration and no strings. The class modules match on the
+    /// configuration, so the rest of the descriptor is plain.
+    fn device_descriptor(class: u8, control_packet_size_code: u8) -> [u8; 18] {
+        [
+            18,
+            1,
+            0x00,
+            0x02,
+            class,
+            0,
+            0,
+            control_packet_size_code,
+            0x34,
+            0x12,
+            0x78,
+            0x56,
+            0x00,
+            0x01,
+            0,
+            0,
+            0,
+            1,
+        ]
+    }
+
+    /// QEMU's `usb-hub` configuration: one hub interface, its interrupt `IN` endpoint 2 bytes wide.
+    const HUB_CONFIGURATION: [u8; 25] = [
+        9, 2, 25, 0, 1, 1, 0, 0xe0, 0, // configuration 1, self-powered and remote wakeup
+        9, 4, 0, 0, 1, 9, 0, 0, 0, // interface 0: hub, one endpoint
+        7, 5, 0x81, 3, 2, 0, 0xff, // endpoint 1 IN, interrupt, 2 bytes, bInterval 255
+    ];
+    /// QEMU's `usb-mouse` configuration: a boot mouse.
+    const MOUSE_CONFIGURATION: [u8; 34] = [
+        9, 2, 34, 0, 1, 1, 6, 0xa0, 50, // configuration
+        9, 4, 0, 0, 1, 3, 1, 2, 0, // interface 0, HID boot mouse
+        9, 0x21, 1, 0, 0, 1, 0x22, 52, 0, // HID descriptor
+        7, 5, 0x81, 3, 4, 0, 7, // endpoint 1 IN, interrupt, 4 bytes, bInterval 7
+    ];
+    /// QEMU's `usb-tablet` configuration: a human interface device with no boot protocol.
+    const TABLET_CONFIGURATION: [u8; 34] = [
+        9, 2, 34, 0, 1, 1, 7, 0xa0, 50, // configuration
+        9, 4, 0, 0, 1, 3, 0, 0, 0, // interface 0, HID, no boot protocol
+        9, 0x21, 1, 0, 0, 1, 0x22, 74, 0, // HID descriptor, a 74-byte report descriptor
+        7, 5, 0x81, 3, 8, 0, 4, // endpoint 1 IN, interrupt, 8 bytes, bInterval 4
+    ];
+    /// QEMU's `usb-storage` configuration at high speed: SCSI on the bulk-only transport.
+    const STORAGE_CONFIGURATION: [u8; 32] = [
+        9, 2, 32, 0, 1, 1, 5, 0xc0, 0, // configuration
+        9, 4, 0, 0, 2, 8, 6, 0x50, 0, // interface 0, mass storage, SCSI, bulk-only
+        7, 5, 0x81, 2, 0, 2, 0, // endpoint 1 IN, bulk, 512 bytes
+        7, 5, 0x02, 2, 0, 2, 0, // endpoint 2 OUT, bulk, 512 bytes
+    ];
+    /// A serial port in the layout of CDC 1.2 and PSTN 1.2: a communications interface with its
+    /// functional descriptors and notification endpoint, then the data interface.
+    const SERIAL_PORT_CONFIGURATION: [u8; 67] = [
+        9, 2, 67, 0, 2, 1, 0, 0x80, 50, // configuration 1
+        9, 4, 0, 0, 1, 2, 2, 1, 0, // interface 0: communications, abstract control model
+        5, 0x24, 0, 0x20, 1, // header, CDC 1.20
+        5, 0x24, 1, 0, 1, // call management, data on interface 1
+        4, 0x24, 2, 6, // abstract control management: line coding and break
+        5, 0x24, 6, 0, 1, // union: interface 0 controls interface 1
+        7, 5, 0x83, 3, 10, 0, 32, // endpoint 3 IN, interrupt, 10 bytes
+        9, 4, 1, 0, 2, 10, 0, 0, 0, // interface 1: data
+        7, 5, 0x02, 2, 0, 2, 0, // endpoint 2 OUT, bulk, 512 bytes
+        7, 5, 0x81, 2, 0, 2, 0, // endpoint 1 IN, bulk, 512 bytes
+    ];
+
+    /// Enumerate a device of `class` at `speed` and answer the configuration the plan read,
+    /// checked to be the device's whole configuration.
+    fn configuration_read(
+        speed: Speed,
+        class: u8,
+        control_packet_size_code: u8,
+        configuration: &'static [u8],
+    ) -> &'static [u8] {
+        let device = device_descriptor(class, control_packet_size_code);
+        let device = Device {
+            device: &device,
+            configuration,
+            strings: &[],
+        };
+        let (enumerated, read) = run(plan(speed), &device, &mut Vec::new()).unwrap();
+        assert_eq!(enumerated.device.class, class);
+        assert_eq!(
+            read, configuration,
+            "the plan reads the whole configuration"
+        );
+        configuration
+    }
+
+    /// **Each class module's match accepts the configuration the plan read**, unchanged, for a
+    /// device of that class: a hub, a boot mouse, a human interface device with no boot protocol,
+    /// a disk at high speed and a serial port.
+    #[test]
+    fn each_class_module_matches_the_configuration_the_plan_read() {
+        let hub = find_hub(configuration_read(Speed::Full, 9, 8, &HUB_CONFIGURATION)).unwrap();
+        assert_eq!((hub.configuration, hub.endpoint), (1, 0x81));
+
+        let mouse =
+            find_boot_mouse(configuration_read(Speed::Full, 0, 8, &MOUSE_CONFIGURATION)).unwrap();
+        assert_eq!((mouse.endpoint, mouse.maximum_packet_bytes), (0x81, 4));
+
+        let tablet = find_human_interface_device(configuration_read(
+            Speed::Full,
+            0,
+            8,
+            &TABLET_CONFIGURATION,
+        ))
+        .unwrap();
+        assert_eq!(
+            (tablet.report_descriptor_bytes, tablet.endpoint),
+            (74, 0x81)
+        );
+
+        let disk = find_mass_storage(configuration_read(
+            Speed::High,
+            0,
+            64,
+            &STORAGE_CONFIGURATION,
+        ))
+        .unwrap();
+        assert_eq!((disk.bulk_in, disk.bulk_out), (0x81, 0x02));
+        assert_eq!(disk.bulk_in_packet_bytes, 512);
+
+        let serial = find_abstract_control_model(configuration_read(
+            Speed::Full,
+            2,
+            64,
+            &SERIAL_PORT_CONFIGURATION,
+        ))
+        .unwrap();
+        assert_eq!((serial.control_interface, serial.data_interface), (0, 1));
+    }
+
+    /// **A device behind a hub is enumerated at the speed its port status names.** The hub is
+    /// enumerated at address 1; its status change bitmap names port 3, whose status says a
+    /// low-speed device is connected and enabled; and a plan begun at low speed takes that device
+    /// from address 0 to address 2, where its boot mouse is found.
+    #[test]
+    fn a_device_behind_a_hub_is_enumerated_at_its_port_speed() {
+        let hub_device = device_descriptor(9, 8);
+        let hub_device = Device {
+            device: &hub_device,
+            configuration: &HUB_CONFIGURATION,
+            strings: &[],
+        };
+        let plan_for_hub = Enumeration::new(Speed::Full, 1).unwrap();
+        let (hub, configuration) = run(plan_for_hub, &hub_device, &mut Vec::new()).unwrap();
+        assert_eq!(hub.bus_address, 1);
+        assert!(find_hub(configuration).is_ok());
+
+        // QEMU's eight-port hub descriptor, then a change on port 3 alone.
+        let ports = HubDescriptor::parse(&[0x0a, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff]).unwrap();
+        let changed: Vec<StatusChange> = ports.status_changes(&[0x08, 0x00]).unwrap().collect();
+        assert_eq!(changed, [StatusChange::Port(NonZeroU8::new(3).unwrap())]);
+        // Connected, enabled and low speed.
+        let speed = PortStatus::parse(&[0x03, 0x02, 0, 0])
+            .unwrap()
+            .speed()
+            .unwrap();
+        assert_eq!(speed, Speed::Low);
+
+        let mouse_device = device_descriptor(0, 8);
+        let mouse_device = Device {
+            device: &mouse_device,
+            configuration: &MOUSE_CONFIGURATION,
+            strings: &[],
+        };
+        let mut transfers = Vec::new();
+        let plan_for_mouse = Enumeration::new(speed, 2).unwrap();
+        let (mouse, configuration) = run(plan_for_mouse, &mouse_device, &mut transfers).unwrap();
+        assert_eq!(mouse.bus_address, 2);
+        assert_eq!(mouse.control_maximum_packet_bytes, 8);
+        let addresses: Vec<(u8, u16)> = transfers
+            .iter()
+            .map(|t| (t.bus_address, t.maximum_packet_bytes))
+            .collect();
+        assert_eq!(addresses, [(0, 8), (0, 8), (2, 8), (2, 8), (2, 8)]);
+        assert!(find_boot_mouse(configuration).is_ok());
+    }
+
+    /// **The plan moves the device through the states of chapter 9 in the order
+    /// `device_state` allows.** Powered and reset, the device is in default at address 0, which
+    /// every transfer up to `SET_ADDRESS` goes to; once it acknowledges `SET_ADDRESS` it is in the
+    /// address state at the plan's address, which every later transfer goes to; and the
+    /// configuration the plan read configures it.
+    #[test]
+    fn the_plan_moves_the_device_through_the_states_of_chapter_9() {
+        let device = qemu_keyboard();
+        let mut state = DeviceState::Attached
+            .transition(DeviceEvent::PowerOn)
+            .and_then(|powered| powered.transition(DeviceEvent::Reset))
+            .unwrap();
+        let mut enumeration = plan(Speed::Full);
+        let enumerated = loop {
+            let transfer = enumeration.next_transfer();
+            assert_eq!(state.bus_address(), Some(transfer.bus_address));
+            let step = enumeration.step();
+            let progress = enumeration
+                .consume(device.answer(&transfer.setup_packet))
+                .unwrap();
+            if step == EnumerationStep::SetBusAddress {
+                let bus_address = u8::try_from(transfer.setup_packet.value).unwrap();
+                state = state
+                    .transition(DeviceEvent::SetAddress { bus_address })
+                    .unwrap();
+            }
+            match progress {
+                Progress::Continue(next) => enumeration = next,
+                Progress::Enumerated(enumerated) => break enumerated,
+            }
+        };
+        let bus_address = BusAddress::new(enumerated.bus_address).unwrap();
+        assert_eq!(state, DeviceState::Addressed { bus_address });
+        let configured = state
+            .transition(DeviceEvent::SetConfiguration {
+                value: enumerated.configuration.value,
+            })
+            .unwrap();
+        assert!(matches!(configured, DeviceState::Configured { .. }));
+        assert_eq!(configured.bus_address(), Some(5));
     }
 }

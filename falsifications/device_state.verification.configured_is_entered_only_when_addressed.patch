@@ -1,0 +1,28 @@
+Falsifies `universal_serial_bus_host::device_state::verification::configured_is_entered_only_when_addressed`.
+
+The defect: `SET_CONFIGURATION` to a device in the default state loses its refusal (USB 2.0
+section 9.4.7) and configures the device at address 1, an address no `SET_ADDRESS` assigned. A
+device then reaches the configured state straight from default, never passing through address.
+
+Expected to fail: the assertion "configured is entered only when addressed".
+
+diff --git a/src/device_state.rs b/src/device_state.rs
+index aeacbf8..d22ddfd 100644
+--- a/src/device_state.rs
++++ b/src/device_state.rs
+@@ -407,10 +407,11 @@ impl DeviceState {
+         if let Some(refusal) = self.request_refusal() {
+             return Err(refusal);
+         }
+-        let (DeviceState::Addressed { bus_address } | DeviceState::Configured { bus_address, .. }) =
+-            self
+-        else {
+-            return Err(TransitionError::ConfigurationWithoutBusAddress);
++        let bus_address = match self {
++            DeviceState::Addressed { bus_address } | DeviceState::Configured { bus_address, .. } => {
++                bus_address
++            }
++            _ => BusAddress(1),
+         };
+         match NonZeroU8::new(value) {
+             Some(configuration) => Ok(DeviceState::Configured {

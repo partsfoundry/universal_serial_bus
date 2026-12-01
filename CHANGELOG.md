@@ -12,6 +12,9 @@ sentence beside it.
   optionally, the strings. It ends in an `EnumeratedDevice` or in an `EnumerationError` that names
   the step. Kani proves each step total and that no request reaches an address other than 0
   before `SET_ADDRESS`.
+- The configuration the plan reads is what each class module's match reads, unchanged, and a
+  hub's port status names the speed at which the plan begins for a device behind that hub. Tests
+  enumerate a device of each class, a device behind a hub, and a device tracked in `device_state`.
 - `SetupPacket::set_bus_address`, `SetupPacket::get_string_descriptor`, `SET_BUS_ADDRESS`,
   `STRING` and `StringDescriptor` support it. Each `DeviceDescriptor` field names its byte offset, and Kani
   proves the parser reads each field from that byte.
@@ -47,6 +50,30 @@ sentence beside it.
 - The package ships only the source, the README, the changelog and the licenses.
 - `DescriptorError` implements `Display` and `core::error::Error`, so a caller can print it or
   return it through `?` into a boxed error.
+- The `boot_mouse` class module: `find_boot_mouse` matches a boot mouse's interrupt
+  `IN` endpoint on `ConfigurationWalk`, `BootMouseError` wraps a `DescriptorError` for a refused
+  configuration, and `MouseReport` reads the buttons and the X and Y moves of a boot report. Its
+  tests read QEMU's `usb-mouse` configuration and reports, captured from a Linux guest.
+- The `mass_storage` class module: `find_mass_storage` matches a bulk-only interface's
+  two bulk endpoints on `ConfigurationWalk` and reports its command set, and `MassStorageError`
+  wraps a `DescriptorError` for a refused configuration. `bulk_only_reset` and
+  `get_maximum_logical_unit` build the class requests, `CommandBlockWrapper` builds the wrapper
+  around each command, and `check_status` refuses a status that section 6.3 calls not valid or
+  not meaningful, as a `CommandStatusError`. Its tests read QEMU's `usb-storage` configurations and
+  bulk traffic, captured from a Linux guest.
+- The `human_interface_device` class module: `find_human_interface_device` matches any interface
+  of class 3 with its report descriptor's length and its interrupt `IN` endpoint, and refuses with
+  `HumanInterfaceDeviceError`, which wraps `DescriptorError`. `get_report_descriptor` builds the
+  request for the report descriptor, `items` reads it one item at a time, and `main_items` parses
+  it into `ReportField` values and collections, refusing with `ReportDescriptorError`. Three Kani
+  harnesses prove them, and a third fuzz target reaches report descriptors of any length.
+- The `communications_device` class module, a serial port on the abstract control model:
+  `find_abstract_control_model` matches the communications interface, its notification endpoint
+  and the data interface its union names with that interface's bulk pair. It refuses with
+  `CommunicationsDeviceError`, which wraps `DescriptorError`. It builds `SET_LINE_CODING`,
+  `GET_LINE_CODING`, `SET_CONTROL_LINE_STATE` and `SEND_BREAK`, reads and writes `LineCoding`, and
+  reads the `SERIAL_STATE` notification as a `SerialState`. Three Kani harnesses prove the match
+  and both readers.
 - The descriptor parsers' error is `DescriptorError`, a name that ends in `Error`, and a
   malformed descriptor's position is its field `offset`.
 - The walk reads exactly `wTotalLength` bytes. It refuses a shorter buffer as the new
@@ -61,6 +88,17 @@ sentence beside it.
 - The `SET_IDLE` and `SET_PROTOCOL` texts follow the Human Interface Device (HID) class
   definition 1.11. The report parser says why it skips byte 1.
 - The README states how to fuzz and how Rust 1.84 fails. It lists every Kani warning.
+- `device_state` models the device states of chapter 9 (USB 2.0 section 9.1.1) from the host
+  side. `DeviceState::transition` takes a state and a `DeviceEvent` and answers the next state, or
+  a `TransitionError` for every event chapter 9 forbids or leaves unspecified in that state. Two
+  Kani harnesses prove the transition total and prove that a device reaches configured only
+  through address.
+- The `hub` class module reads a USB 2.0 hub from chapter 11: the hub descriptor, the hub's and a
+  port's status and change bits, and the status change bitmap. It finds the status change endpoint
+  with `find_hub` and builds the class requests a host sends a hub. Its refusals are `HubError`, and it
+  refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the bitmap
+  reader never past the port count and the match an interrupt `IN`. The configuration fuzz target
+  reaches it too.
 
 ## BUGS
 
