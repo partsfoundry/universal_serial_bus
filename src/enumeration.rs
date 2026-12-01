@@ -1678,6 +1678,11 @@ mod tests {
                 for refused in [DEFAULT_BUS_ADDRESS, MAXIMUM_BUS_ADDRESS + 1, u8::MAX] {
                     assert_eq!(enumeration.bus_address_assigned(refused), None);
                 }
+                let highest = enumeration.bus_address_assigned(MAXIMUM_BUS_ADDRESS);
+                assert_eq!(
+                    highest.map(|plan| plan.bus_address),
+                    Some(MAXIMUM_BUS_ADDRESS)
+                );
                 // Address Device: the controller sends `SET_ADDRESS` with its own choice.
                 answering_at = CHOSEN;
                 state = state
