@@ -34,7 +34,7 @@ specification, which every device speaks:
   a `TransitionError` for an event chapter 9 forbids or leaves unspecified in that state. Timing,
   such as reset recovery, is the caller's.
 
-Each device class is a module of its own. There are five today:
+Each device class is a module of its own. There are six today:
 
 - `boot_keyboard`, a keyboard that speaks the Human Interface Device (HID) boot protocol. It finds
   the keyboard's interrupt endpoint, the direction `IN`, device to host, on the configuration walk
@@ -73,6 +73,11 @@ Each device class is a module of its own. There are five today:
   report descriptor one item at a time (`items`). `main_items` parses it into its main items: each
   field of a report with the global and local state in effect at it (`ReportField`), and the
   collections around them. Refusals are `ReportDescriptorError`.
+- `communications_device`, a serial port on the communications device class (CDC) abstract
+  control model (ACM), such as a microcontroller's console. `find_abstract_control_model` finds its
+  communications and data interfaces and their three endpoints, and refuses with
+  `CommunicationsDeviceError`. It builds the four class requests, reads and writes the line coding
+  (`LineCoding`), and reads the `SERIAL_STATE` notification (`SerialState`).
 
 ## EXAMPLES
 
@@ -171,7 +176,7 @@ fn main() -> Result<(), HubError> {
 
 ## What is proven
 
-Twenty-one [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`,
+Twenty-four [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`,
 and each later module's in a `verification` module at the end of its own file. Each proof holds for
 every input up to the bound it names. Five are about the descriptors of chapter 9:
 
@@ -203,93 +208,21 @@ in the proof:
   suspended, only from address, and a device starts in attached. By induction, no sequence of
   events of any length reaches configured without passing through address.
 
-Two are about the boot keyboard's interface match:
-
-- `the_boot_keyboard_match_is_total_and_accepts_only_an_interrupt_in`: for every configuration of
-  up to 25 bytes, `find_boot_keyboard` never panics, and what it accepts is an interrupt `IN`
-  endpoint numbered above zero.
-- `two_boot_keyboard_interfaces_are_matched_as_two`: the same fixed 41-byte shape, with every
-  `wTotalLength` up to 41 and the buffer cut at every length. The match answers only an endpoint of
-  a boot keyboard interface at alternate setting 0, and a refusal names a boot interface the
-  configuration holds. A buffer shorter than its `wTotalLength` is refused as
-  `DescriptorError::Incomplete`.
-
-Two are about the boot report:
-
-- `two_reports_produce_a_bounded_number_of_events`: for every pair of eight-byte reports,
-  `changes` yields at most twenty changes.
-- `two_reports_produce_their_events_in_order`: for every pair of reports, modifiers come first in
-  bit order, one event for each modifier whose held state changed. A report holds a modifier when
-  byte 0 sets its bit or a key slot carries its usage. Releases follow, then presses, each naming a
-  usage other than a modifier held in exactly one of the two reports.
-
-Three are about the hub:
-
-- `the_hub_parsers_are_total`: for every byte string of up to 39 bytes, the hub descriptor, port
-  status and hub status parsers never panic. 39 bytes holds the descriptor of a hub of 255 ports.
-- `the_status_change_bitmap_names_no_port_past_the_count`: for every hub of up to 15 ports and
-  every bitmap of up to 3 bytes, the bitmap reader names no port past the hub's port count. It
-  names the hub and the ports in ascending order, each once, and names every bit set in the bitmap.
-- `the_hub_match_is_total_and_accepts_only_an_interrupt_in`: for every configuration of up to 25
-  bytes, `find_hub` never panics, and what it accepts is an interrupt `IN` endpoint numbered above
-  zero with room for a bitmap.
-
-Two are about the boot mouse, in `src/boot_mouse.rs`:
-
-- `the_boot_mouse_match_is_total_and_accepts_only_an_interrupt_in`: for every configuration of up
-  to 25 bytes, `find_boot_mouse` never panics, and what it accepts is an interrupt `IN` endpoint
-  numbered above zero, at least three bytes wide.
-- `the_mouse_report_parser_is_total_and_reads_the_first_three_bytes`: for every buffer of up to
-  eight bytes, `MouseReport::parse` never panics, accepts exactly the buffers of three bytes or
-  more, and reads the buttons, X and Y from bytes 0, 1 and 2.
-
-Three are about mass storage, in `src/mass_storage.rs`:
-
-- `the_mass_storage_match_is_total_and_accepts_only_two_bulk_endpoints`: for every configuration
-  of up to 32 bytes, `find_mass_storage` never panics, and what it accepts is one bulk `IN` and
-  one bulk `OUT` endpoint, each numbered above zero with packets of at least a byte.
-- `the_command_block_wrapper_is_built_exactly_as_section_five_one_lays_it_out`: for every tag,
-  transfer length, direction and logical unit, and every command block of up to 17 bytes,
-  `CommandBlockWrapper::new` never panics. It accepts exactly the blocks of 1 to 16 bytes for
-  logical units up to 15, and `to_le_bytes` puts every field where the transport puts it.
-- `the_status_check_is_total_and_accepts_only_valid_meaningful_answers`: for every command and
-  every answer of up to 14 bytes, `check_status` never panics. It accepts only 13 bytes with the
-  status signature and the command's tag, whose residue is within the transfer unless the status
-  is a phase error.
-
-Three are about any human interface device, in `src/human_interface_device.rs`:
-
-- `the_human_interface_device_match_is_total_and_accepts_only_an_interrupt_in`: for every
-  34-byte configuration laid out as a configuration, an interface, a class descriptor and an
-  endpoint, with every other byte any value, and every prefix of one,
-  `find_human_interface_device` never panics. What it accepts is an interrupt `IN` endpoint
-  numbered above zero with packets of at least a byte, beneath an interface whose report
-  descriptor is at least a byte long.
-- `the_item_reader_is_total_and_tiles_the_descriptor`: for every report descriptor of up to eight
-  bytes, `items` never panics and each item starts where the last ended. A short item carries 0, 1,
-  2 or 4 bytes, and a read without a refusal ends at the last byte.
-- `the_main_item_parser_is_total_and_accepts_only_balanced_collections`: from any collection
-  depth, saved state count, report id and logical minimum within the parser's bounds, and up to
-  three pending usages, one more short item with any prefix and data never panics. It refuses and
-  stops, opens one collection, closes one that is open, yields a field, or reaches the end, which
-  it accepts only with no collection open. The parser starts with none open, so by induction it
-  never closes a collection it did not open and closes every one it opened in a descriptor it
-  accepts.
+The other eighteen are about the class modules: two each about the boot keyboard's match, the
+boot report and the boot mouse, and three each about the hub, mass storage, any human interface
+device and a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
-one is what a real composite device sends. The unit tests walk several, and a fuzz target in
-`fuzz/` reaches the rest. The converse of the report proof, that every key which changed produces an
-event, has tests and no proof.
+one is what a real composite device sends; unit tests and a fuzz target in `fuzz/` reach those. The
+converse of the report proof, that every key which changed produces an event, has tests and no
+proof.
 
 The usage table of `evdev_code` takes its usages and names from the USB Implementers Forum's
 HID Usage Tables 1.5 and its numbers from the `KEY_*` names of Linux's `input-event-codes.h`, an
 Application Binary Interface (ABI) header. It copies no driver text. A unit test compares the table
 with Linux's `hid_keyboard[]` as a cross-check only: the table agrees on 140 of its 144 rows. The
-four that differ are 0x74 `Execute` (no code here, `KEY_OPEN` there), 0x76 `Menu` (`KEY_MENU`
-here, `KEY_PROPS` there), 0x77 `Select` (`KEY_SELECT` here, `KEY_FRONT` there) and 0x86
-`Keypad Equal Sign` (`KEY_KPEQUAL` here, no code there). In each the Usage Tables' name decides.
-Separately, `evdev_code` lists six things the sources leave open and how this crate chose them;
-two of those, 0x74 and 0x86, are among the four rows above, and the rest agree with Linux.
+test names the four that differ, and in each the Usage Tables' name decides. `evdev_code` lists six
+things the sources leave open and how this crate chose them.
 
 ## Building and testing
 
@@ -306,7 +239,7 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all twenty-one harnesses. On a Linux `x86_64` host that takes about 17
+crate's directory, runs all twenty-four harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
@@ -315,8 +248,8 @@ falsification patch.
 
 Three cargo-fuzz targets in `fuzz/`, which the crates.io package leaves out, reach what the proofs
 bound. `universal_serial_bus_host_configuration` feeds arbitrary bytes to the descriptor parsers,
-the configuration walk, the boot keyboard, boot mouse, hub, mass storage and human interface
-device matches, the hub descriptor and status parsers and the status change bitmap reader.
+the configuration walk, the boot keyboard, boot mouse, hub, mass storage, human interface device
+and serial port matches, the hub descriptor and status parsers and the status change bitmap reader.
 `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report parser
 and `changes`, and `universal_serial_bus_host_report_descriptor` feeds an arbitrary report
 descriptor to the item reader and the main item parser. They need cargo-fuzz and a nightly
@@ -333,8 +266,9 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
 
 ## BUGS
 
-- Five device classes: the crate has the boot keyboard, boot mouse, hub, mass storage and human
-  interface device modules and no other. It does not enumerate a device for the caller.
+- Six device classes: the crate has the boot keyboard, boot mouse, hub, mass storage, human
+  interface device and serial port modules and no other. It does not enumerate a device for the
+  caller.
 - Device states without timing: `device_state` takes a request as an event only once the device
   has acknowledged it, and does not check a `SET_CONFIGURATION` value against the device's
   configuration descriptors. It does not wait out reset recovery or the settle time after
@@ -371,6 +305,10 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   read values out of a report. It refuses a `Delimiter`, which offers alternative usages, and a
   long item. It bounds what the specification leaves open: 32 usages before one main item, 16
   nested collections and 4 pushed global states.
+- A serial port only: `find_abstract_control_model` takes class 2, subclass 2 and protocols 0 to
+  6, with the header functional descriptor first and the data interface after the communications
+  interface. It refuses network functions and vendor serial chips. Of the notifications, it reads
+  only `SERIAL_STATE`.
 - The transport, not the commands: the crate builds and checks the wrappers around a command and
   reads no SCSI. Reset recovery's halt clearing, and retries, are the caller's.
 
@@ -378,7 +316,8 @@ The references are the USB 2.0 and 3.2 specifications for the descriptors and re
 1.11 specification and Usage Tables 1.5 for the boot keyboard, the boot mouse and any human
 interface device. The hub module follows chapter 11 of USB 2.0, and its unit tests replay a session
 captured from QEMU's `usb-hub`. Mass storage follows the Mass Storage Class Specification Overview
-1.4 and Bulk-Only Transport 1.0.
+1.4 and Bulk-Only Transport 1.0. The serial port follows CDC 1.2 and its subclass specification for
+public switched telephone network (PSTN) devices 1.2.
 
 ## Minimum Rust version
 

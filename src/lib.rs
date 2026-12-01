@@ -7,6 +7,10 @@ pub mod boot_keyboard;
 #[doc(alias = "usb")]
 pub mod boot_mouse;
 #[doc(alias = "usb")]
+#[doc(alias = "cdc")]
+#[doc(alias = "acm")]
+pub mod communications_device;
+#[doc(alias = "usb")]
 pub mod descriptor;
 #[doc(alias = "usb")]
 pub mod device_state;
