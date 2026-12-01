@@ -1,0 +1,21 @@
+Falsifies `universal_serial_bus_host::verification::the_hub_parsers_are_total`.
+
+The defect: `HubDescriptor::parse` trusts `bDescLength` and loses the check that the buffer holds
+the `DeviceRemovable` bitmap its port count needs, so a hub that declares more ports than it sent
+bytes for is an out-of-bounds read.
+
+Expected to fail: the bounds check on the `DeviceRemovable` slice in `HubDescriptor::parse`.
+
+diff --git a/src/hub.rs b/src/hub.rs
+--- a/src/hub.rs
++++ b/src/hub.rs
+@@ -437,9 +437,6 @@
+         if usize::from(bytes[0]) < end {
+             return Err(DescriptorError::NotThatDescriptor.into());
+         }
+-        if bytes.len() < end {
+-            return Err(DescriptorError::Truncated.into());
+-        }
+         let mut removable = [0u8; BITMAP_MAXIMUM_BYTES];
+         removable[..end - HUB_DESCRIPTOR_HEADER_BYTES]
+             .copy_from_slice(&bytes[HUB_DESCRIPTOR_HEADER_BYTES..end]);

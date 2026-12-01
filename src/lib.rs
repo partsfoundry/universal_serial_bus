@@ -9,6 +9,8 @@ pub mod descriptor;
 #[doc(alias = "usb")]
 pub mod device_state;
 #[doc(alias = "usb")]
+pub mod hub;
+#[doc(alias = "usb")]
 pub mod request;
 
 pub use descriptor::DescriptorError;

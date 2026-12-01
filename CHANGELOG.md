@@ -57,6 +57,12 @@ sentence beside it.
   a `TransitionError` for every event chapter 9 forbids or leaves unspecified in that state. Two
   Kani harnesses prove the transition total and prove that a device reaches configured only
   through address.
+- The `hub` class module reads a USB 2.0 hub from chapter 11: the hub descriptor, the hub's and a
+  port's status and change bits, and the status change bitmap. It finds the status change endpoint
+  with `find_hub` and builds the class requests a host sends a hub. Its refusals are `HubError`, and it
+  refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the bitmap
+  reader never past the port count and the match an interrupt `IN`. The configuration fuzz target
+  reaches it too.
 
 ## BUGS
 

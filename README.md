@@ -34,7 +34,7 @@ specification, which every device speaks:
   a `TransitionError` for an event chapter 9 forbids or leaves unspecified in that state. Timing,
   such as reset recovery, is the caller's.
 
-Each device class is a module of its own. There is one today:
+Each device class is a module of its own. There are two today:
 
 - `boot_keyboard`, a keyboard that speaks the Human Interface Device (HID) boot protocol. It finds
   the keyboard's interrupt endpoint, the direction `IN`, device to host, on the configuration walk
@@ -42,6 +42,15 @@ Each device class is a module of its own. There is one today:
   requests `SET_PROTOCOL` and `SET_IDLE`. It parses the eight-byte boot report and computes the
   difference of two reports as an iterator of press and release events in HID usages. `evdev_code`
   maps a usage to a Linux evdev key code, for a keymap that already reads those.
+- `hub`, a USB 2.0 hub, from chapter 11. It parses the hub descriptor (`HubDescriptor`): the port
+  count, how the hub switches power and reports over-current, how long a port takes to power up,
+  and which ports hold a device that cannot be unplugged. It builds the class requests
+  `GetHubDescriptor`, `GetHubStatus`, `GetPortStatus`, `SetPortFeature` and `ClearPortFeature`.
+  It parses the hub's and a port's status and change bits (`HubStatus`, `PortStatus`), and reads the
+  status change bitmap the hub's interrupt endpoint sends as an iterator of the hub and the ports
+  that changed. `find_hub` finds that endpoint on the configuration walk. Its refusals are
+  `HubError`. It refuses the USB 3 hub descriptor, and names the transaction translator fields a
+  high-speed hub carries without driving the translator.
 
 ## EXAMPLES
 
@@ -106,9 +115,41 @@ fn main() -> Result<(), TransitionError> {
 }
 ```
 
+Read a hub's descriptor. Its status change bitmap says which port changed; then read that port's
+status:
+
+```rust
+use core::num::NonZeroU8;
+use universal_serial_bus_host::hub::{
+    HubDescriptor, HubError, PortChange, PortFeature, PortStatus, StatusChange, clear_port_change,
+    get_port_status, set_port_feature,
+};
+
+fn main() -> Result<(), HubError> {
+    // QEMU's eight-port `usb-hub`, as it answers `GetHubDescriptor`.
+    let hub = HubDescriptor::parse(&[0x0a, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff])?;
+    assert_eq!(hub.ports, 8);
+
+    // A keyboard is plugged into port 3: the interrupt endpoint sends bit 3.
+    let changed: Vec<StatusChange> = hub.status_changes(&[0x08, 0x00])?.collect();
+    let port = NonZeroU8::new(3).unwrap();
+    assert_eq!(changed, [StatusChange::Port(port)]);
+
+    // The host sends `get_port_status(port)`, and the hub answers connected and powered.
+    assert_eq!(get_port_status(port).to_le_bytes(), [0xa3, 0, 0, 0, 3, 0, 4, 0]);
+    let status = PortStatus::parse(&[0x01, 0x01, 0x01, 0x00])?;
+    assert!(status.is_connected() && status.has_changed(PortChange::Connection));
+
+    // Acknowledge the change, then reset the port so the device answers at address 0.
+    let _acknowledge = clear_port_change(port, PortChange::Connection);
+    let _reset = set_port_feature(port, PortFeature::Reset);
+    Ok(())
+}
+```
+
 ## What is proven
 
-Ten [Kani](https://github.com/model-checking/kani) harnesses: eight in `src/verification.rs`
+Thirteen [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`
 and two in the `verification` module of `src/device_state.rs`. Each proof holds for every input up
 to the bound it names. Five are about the descriptors of chapter 9:
 
@@ -160,6 +201,17 @@ Two are about the boot report:
   byte 0 sets its bit or a key slot carries its usage. Releases follow, then presses, each naming a
   usage other than a modifier held in exactly one of the two reports.
 
+Three are about the hub:
+
+- `the_hub_parsers_are_total`: for every byte string of up to 39 bytes, the hub descriptor, port
+  status and hub status parsers never panic. 39 bytes holds the descriptor of a hub of 255 ports.
+- `the_status_change_bitmap_names_no_port_past_the_count`: for every hub of up to 15 ports and
+  every bitmap of up to 3 bytes, the bitmap reader names no port past the hub's port count. It
+  names the hub and the ports in ascending order, each once, and names every bit set in the bitmap.
+- `the_hub_match_is_total_and_accepts_only_an_interrupt_in`: for every configuration of up to 25
+  bytes, `find_hub` never panics, and what it accepts is an interrupt `IN` endpoint numbered above
+  zero with room for a bitmap.
+
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
 one is what a real composite device sends. The unit tests walk several, and a fuzz target in
 `fuzz/` reaches the rest. The converse of the report proof, that every key which changed produces an
@@ -200,8 +252,8 @@ cargo kani setup
 
 CI uses version 0.68.0, and another version may verify differently.
 
-Then `cargo kani`, from the crate's directory, runs all ten harnesses. On a Linux `x86_64` host that
-takes about 6.5 minutes and peaks near 2.2 gigabytes of memory. To run one harness, give its full
+Then `cargo kani`, from the crate's directory, runs all thirteen harnesses. On a Linux `x86_64` host
+that takes about 10 minutes and peaks near 2.2 gigabytes of memory. To run one harness, give its full
 path and `--exact`:
 
 ```sh
@@ -223,7 +275,7 @@ A passing run prints several lines that look alarming. Expect all of them:
 - Source paths under `/home/runner/.rustup`, a directory that does not exist on your machine. They
   come from the toolchain Kani ships.
 
-Trust the last line of the run: `Complete - 10 successfully verified harnesses, 0 failures, 10 total.`
+Trust the last line of the run: `Complete - 13 successfully verified harnesses, 0 failures, 13 total.`
 
 ### Running one falsification patch
 
@@ -248,7 +300,8 @@ line the patch exposed. `git checkout -- src` reverts the patch.
 
 Two cargo-fuzz targets in `fuzz/`, which the crates.io package leaves out, reach what the proofs
 bound. `universal_serial_bus_host_configuration` feeds arbitrary bytes to the descriptor parsers,
-the configuration walk and the boot keyboard match. `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report
+the configuration walk, the boot keyboard and hub matches, the hub descriptor and status parsers
+and the status change bitmap reader. `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report
 parser and `changes`. They need cargo-fuzz and a nightly toolchain. From the repository root:
 
 ```sh
@@ -262,12 +315,18 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
 
 ## BUGS
 
-- One device class: the crate has the boot keyboard module and no other. It does not enumerate a
-  device for the caller, and has no hub class.
+- Two device classes: the crate has the boot keyboard and hub modules and no other. It does not
+  enumerate a device for the caller.
 - Device states without timing: `device_state` takes a request as an event only once the device
   has acknowledged it, and does not check a `SET_CONFIGURATION` value against the device's
   configuration descriptors. It does not wait out reset recovery or the settle time after
   `SET_ADDRESS`, and models no device detached from its port: a caller drops the state then.
+- A USB 2.0 hub only: `HubDescriptor::parse` refuses the USB 3 hub descriptor as
+  `HubError::SuperSpeedHub`, and nothing reads a USB 3 port's status. The hub module builds no
+  transaction translator request and selects no alternate setting, so a hub with a translator per
+  port runs with one shared translator. It reads no `PortPwrCtrlMask`, builds neither the port test
+  nor the port indicator request, and leaves power budgeting and the timing of power-on and reset
+  to the host.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
   subclass 1, protocol 1), parses no HID report descriptor, and refuses a device with no boot
   interface as `BootKeyboardError::NoBootKeyboard`.
@@ -282,7 +341,8 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
   keeps no Caps Lock or Num Lock state and builds no request that sets a keyboard's LEDs.
 
 The references are the USB 2.0 and 3.2 specifications for the descriptors and requests, and the HID
-1.11 specification and Usage Tables 1.5 for the boot keyboard.
+1.11 specification and Usage Tables 1.5 for the boot keyboard. The hub module follows chapter 11 of
+USB 2.0, and its unit tests replay a session captured from QEMU's `usb-hub`.
 
 ## Minimum Rust version
 
