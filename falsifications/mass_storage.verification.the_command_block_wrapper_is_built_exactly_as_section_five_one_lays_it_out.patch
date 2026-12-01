@@ -8,15 +8,15 @@ block meets the 16-byte field. Kani describes it with its placeholder message fo
 formatted at run time.
 
 diff --git a/src/mass_storage.rs b/src/mass_storage.rs
-index b9ebecf..63574a9 100644
+index 96ba25b..8cd3578 100644
 --- a/src/mass_storage.rs
 +++ b/src/mass_storage.rs
-@@ -395,7 +395,7 @@
-         command_block: &[u8],
-     ) -> Option<CommandBlockWrapper> {
-         if command_block.is_empty()
--            || command_block.len() > MAXIMUM_COMMAND_BLOCK_BYTES
-+            || command_block.len() > MAXIMUM_COMMAND_BLOCK_BYTES + 1
-             || logical_unit > MAXIMUM_LOGICAL_UNIT
-         {
-             return None;
+@@ -492,7 +492,7 @@ impl CommandBlockWrapper {
+         if command_block.is_empty() {
+             return Err(CommandBlockError::Empty);
+         }
+-        if command_block.len() > MAXIMUM_COMMAND_BLOCK_BYTES {
++        if command_block.len() > MAXIMUM_COMMAND_BLOCK_BYTES + 1 {
+             return Err(CommandBlockError::TooLong {
+                 command_block_bytes: command_block.len(),
+             });
