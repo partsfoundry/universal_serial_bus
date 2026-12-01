@@ -34,7 +34,7 @@ specification, which every device speaks:
   a `TransitionError` for an event chapter 9 forbids or leaves unspecified in that state. Timing,
   such as reset recovery, is the caller's.
 
-Each device class is a module of its own. There are two today:
+Each device class is a module of its own. There are three today:
 
 - `boot_keyboard`, a keyboard that speaks the Human Interface Device (HID) boot protocol. It finds
   the keyboard's interrupt endpoint, the direction `IN`, device to host, on the configuration walk
@@ -57,6 +57,14 @@ Each device class is a module of its own. There are two today:
   that changed. `find_hub` finds that endpoint on the configuration walk. Its refusals are
   `HubError`. It refuses the USB 3 hub descriptor, and names the transaction translator fields a
   high-speed hub carries without driving the translator.
+- `mass_storage`, a storage device on the bulk-only transport. It finds the interface's bulk `IN`
+  and bulk `OUT` endpoints on the configuration walk (`find_mass_storage`), reports the command set
+  the device names, and refuses with its own error, `MassStorageError`. It builds the transport's
+  class requests: Bulk-Only Mass Storage Reset, and the request for the highest logical unit number
+  (LUN), Get Max LUN. It builds the 31-byte command block wrapper that starts each command
+  (`CommandBlockWrapper`), and checks the 13-byte status that ends it against that command
+  (`check_status`). The commands themselves are the caller's: for nearly every device, the Small
+  Computer System Interface (SCSI) command set.
 
 ## EXAMPLES
 
@@ -155,7 +163,7 @@ fn main() -> Result<(), HubError> {
 
 ## What is proven
 
-Fifteen [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`,
+Eighteen [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`,
 and each later module's in a `verification` module at the end of its own file. Each proof holds for
 every input up to the bound it names. Five are about the descriptors of chapter 9:
 
@@ -227,6 +235,20 @@ Two are about the boot mouse, in `src/boot_mouse.rs`:
   eight bytes, `MouseReport::parse` never panics, accepts exactly the buffers of three bytes or
   more, and reads the buttons, X and Y from bytes 0, 1 and 2.
 
+Three are about mass storage, in `src/mass_storage.rs`:
+
+- `the_mass_storage_match_is_total_and_accepts_only_two_bulk_endpoints`: for every configuration
+  of up to 32 bytes, `find_mass_storage` never panics, and what it accepts is one bulk `IN` and
+  one bulk `OUT` endpoint, each numbered above zero with packets of at least a byte.
+- `the_command_block_wrapper_is_built_exactly_as_section_five_one_lays_it_out`: for every tag,
+  transfer length, direction and logical unit, and every command block of up to 17 bytes,
+  `CommandBlockWrapper::new` never panics. It accepts exactly the blocks of 1 to 16 bytes for
+  logical units up to 15, and `to_le_bytes` puts every field where the transport puts it.
+- `the_status_check_is_total_and_accepts_only_valid_meaningful_answers`: for every command and
+  every answer of up to 14 bytes, `check_status` never panics. It accepts only 13 bytes with the
+  status signature and the command's tag, whose residue is within the transfer unless the status
+  is a phase error.
+
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
 one is what a real composite device sends. The unit tests walk several, and a fuzz target in
 `fuzz/` reaches the rest. The converse of the report proof, that every key which changed produces an
@@ -267,8 +289,8 @@ cargo kani setup
 
 CI uses version 0.68.0, and another version may verify differently.
 
-Then `cargo kani`, from the crate's directory, runs all fifteen harnesses. On a Linux `x86_64` host
-that takes about 10 minutes and peaks near 2.2 gigabytes of memory. To run one harness, give its full
+Then `cargo kani`, from the crate's directory, runs all eighteen harnesses. On a Linux `x86_64`
+host that takes about 14 minutes and peaks near 2.4 gigabytes of memory. To run one harness, give its full
 path and `--exact`:
 
 ```sh
@@ -290,7 +312,7 @@ A passing run prints several lines that look alarming. Expect all of them:
 - Source paths under `/home/runner/.rustup`, a directory that does not exist on your machine. They
   come from the toolchain Kani ships.
 
-Trust the last line of the run: `Complete - 15 successfully verified harnesses, 0 failures, 15 total.`
+Trust the last line of the run: `Complete - 18 successfully verified harnesses, 0 failures, 18 total.`
 
 ### Running one falsification patch
 
@@ -315,8 +337,8 @@ line the patch exposed. `git checkout -- src` reverts the patch.
 
 Two cargo-fuzz targets in `fuzz/`, which the crates.io package leaves out, reach what the proofs
 bound. `universal_serial_bus_host_configuration` feeds arbitrary bytes to the descriptor parsers,
-the configuration walk, the boot keyboard, boot mouse and hub matches, the hub descriptor and
-status parsers and the status change bitmap reader. `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report
+the configuration walk, the boot keyboard, boot mouse, hub and mass storage matches, the hub
+descriptor and status parsers and the status change bitmap reader. `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report
 parser and `changes`. They need cargo-fuzz and a nightly toolchain. From the repository root:
 
 ```sh
@@ -330,8 +352,8 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
 
 ## BUGS
 
-- Three device classes: the crate has the boot keyboard, boot mouse and hub modules and no other.
-  It does not enumerate a device for the caller.
+- Four device classes: the crate has the boot keyboard, boot mouse, hub and mass storage modules
+  and no other. It does not enumerate a device for the caller.
 - Device states without timing: `device_state` takes a request as an event only once the device
   has acknowledged it, and does not check a `SET_CONFIGURATION` value against the device's
   configuration descriptors. It does not wait out reset recovery or the settle time after
@@ -360,10 +382,16 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
   boot mouse interface, a tablet among them, is refused as `BootMouseError::NoBootMouse`.
   `MouseReport` reads the three bytes the boot protocol promises. A wheel, and buttons past the
   third, are the device's own bytes and bits, which the caller reads from the buffer itself.
+- Bulk-only transport only: `find_mass_storage` finds an interface of class 8 and protocol 0x50
+  at alternate setting 0. A device that offers only the USB Attached SCSI protocol, or the older
+  control, bulk and interrupt transport, is refused as `MassStorageError::NoBulkOnlyInterface`.
+- The transport, not the commands: the crate builds and checks the wrappers around a command and
+  reads no SCSI. Reset recovery's halt clearing, and retries, are the caller's.
 
 The references are the USB 2.0 and 3.2 specifications for the descriptors and requests, and the HID
 1.11 specification and Usage Tables 1.5 for the boot keyboard and the boot mouse. The hub module
 follows chapter 11 of USB 2.0, and its unit tests replay a session captured from QEMU's `usb-hub`.
+Mass storage follows the Mass Storage Class Specification Overview 1.4 and Bulk-Only Transport 1.0.
 
 ## Minimum Rust version
 

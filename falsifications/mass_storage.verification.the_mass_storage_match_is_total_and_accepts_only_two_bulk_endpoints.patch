@@ -1,0 +1,21 @@
+Falsifies `universal_serial_bus_host::mass_storage::verification::the_mass_storage_match_is_total_and_accepts_only_two_bulk_endpoints`.
+
+The defect: the match no longer passes over an endpoint numbered 0, so a configuration that lists
+the default control endpoint's number with bulk attributes is accepted as one of the transport's
+two bulk endpoints.
+
+Expected to fail: the harness's two `"never endpoint zero"` assertions, which Kani describes
+with its placeholder message for a message formatted at run time.
+
+diff --git a/src/mass_storage.rs b/src/mass_storage.rs
+index b9ebecf..fe04c50 100644
+--- a/src/mass_storage.rs
++++ b/src/mass_storage.rs
+@@ -226,7 +226,6 @@
+             // walk is inside.
+             WalkedDescriptor::Endpoint { endpoint, .. }
+                 if endpoint.transfer_type() == TransferType::Bulk
+-                    && endpoint.number() != 0
+                     && endpoint.maximum_packet_bytes != 0 =>
+             {
+                 let Some(found) = candidate.as_mut() else {

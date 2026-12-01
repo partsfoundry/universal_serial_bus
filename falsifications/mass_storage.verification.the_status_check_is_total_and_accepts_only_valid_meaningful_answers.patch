@@ -1,0 +1,22 @@
+Falsifies `universal_serial_bus_host::mass_storage::verification::the_status_check_is_total_and_accepts_only_valid_meaningful_answers`.
+
+The defect: the residue check is off by one and accepts a residue one byte larger than the data
+the command asked for, an answer section 6.3 says is not meaningful.
+
+Expected to fail: the harness's two `"residue within the transfer"` assertions, for status
+passed and for status failed, which Kani describes with its placeholder message for a message
+formatted at run time.
+
+diff --git a/src/mass_storage.rs b/src/mass_storage.rs
+index b9ebecf..3eaef22 100644
+--- a/src/mass_storage.rs
++++ b/src/mass_storage.rs
+@@ -530,7 +530,7 @@
+             2 => return Ok(CommandStatus::PhaseError),
+             status => return Err(CommandStatusError::UndefinedStatus { status }),
+         };
+-        if residue > self.data_transfer_bytes {
++        if residue > self.data_transfer_bytes.saturating_add(1) {
+             return Err(CommandStatusError::ResidueTooLarge {
+                 residue,
+                 data_transfer_bytes: self.data_transfer_bytes,
