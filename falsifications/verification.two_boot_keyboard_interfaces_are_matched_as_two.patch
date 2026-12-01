@@ -1,0 +1,22 @@
+Falsifies `universal_serial_bus_host::verification::two_boot_keyboard_interfaces_are_matched_as_two`.
+
+The defect: the match stops checking the alternate setting, so a boot keyboard offered only at
+alternate setting 1 is answered, although `SET_CONFIGURATION` selects alternate setting 0 and
+there the interface is something else. A driver would then poll an endpoint that is not active.
+
+Expected to fail: the harness's "an endpoint of the boot interface it names" assertion.
+
+diff --git a/src/boot_keyboard.rs b/src/boot_keyboard.rs
+index be7508e..8ada2c7 100644
+--- a/src/boot_keyboard.rs
++++ b/src/boot_keyboard.rs
+@@ -145,8 +145,7 @@ pub struct BootKeyboard {
+ /// Whether `interface` is a boot keyboard at alternate setting 0, the one `SET_CONFIGURATION`
+ /// selects.
+ fn is_boot_keyboard(interface: &InterfaceDescriptor) -> bool {
+-    interface.alternate_setting == 0
+-        && interface.class == CLASS_HUMAN_INTERFACE_DEVICE
++    interface.class == CLASS_HUMAN_INTERFACE_DEVICE
+         && interface.subclass == SUBCLASS_BOOT
+         && interface.protocol == PROTOCOL_KEYBOARD
+ }

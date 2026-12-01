@@ -8,7 +8,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use universal_serial_bus::boot_keyboard::{BootReport, REPORT_BYTES, changes, evdev_code};
+use universal_serial_bus_host::boot_keyboard::{BootReport, REPORT_BYTES, changes, evdev_code};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() < REPORT_BYTES * 2 {

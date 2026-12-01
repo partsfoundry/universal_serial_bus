@@ -1,4 +1,4 @@
-//! **Setup packets: what a host asks a device** (USB 2.0 section 9.3, section 9.4; HID 1.11 section 7.2).
+//! **Setup packets: what a host asks a device** (USB 2.0 section 9.3, section 9.4).
 //!
 //! Every control transfer opens with eight bytes saying who the request is for, what it is, and
 //! how much data follows in which direction. A host controller carries them as the immediate data
@@ -7,7 +7,7 @@
 
 /// `bmRequestType` bit 7: data flows device to host.
 const DEVICE_TO_HOST: u8 = 0x80;
-/// `bmRequestType` bits 6:5 = 1: a class request (here, HID's).
+/// `bmRequestType` bits 6:5 = 1: a class request.
 const CLASS: u8 = 0x20;
 /// `bmRequestType` bits 4:0 = 1: addressed to an interface.
 const TO_INTERFACE: u8 = 0x01;
@@ -16,12 +16,6 @@ const TO_INTERFACE: u8 = 0x01;
 pub const GET_DESCRIPTOR: u8 = 6;
 /// `SET_CONFIGURATION` (USB 2.0 Table 9-4).
 pub const SET_CONFIGURATION: u8 = 9;
-/// HID `SET_IDLE` (HID 1.11 section 7.2.4).
-pub const SET_IDLE: u8 = 0x0a;
-/// HID `SET_PROTOCOL` (HID 1.11 section 7.2.6).
-pub const SET_PROTOCOL: u8 = 0x0b;
-/// `SET_PROTOCOL`'s value for the boot protocol (report protocol is 1).
-pub const BOOT_PROTOCOL: u16 = 0;
 
 /// Which way a request's data stage flows: bit 7 of `bmRequestType` (USB 2.0 Table 9-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +33,7 @@ pub enum Direction {
 pub enum RequestKind {
     /// A standard request of USB 2.0 section 9.4, such as `GET_DESCRIPTOR`.
     Standard,
-    /// A request a device class defines, such as HID's `SET_IDLE`.
+    /// A request a device class defines, such as a human interface device's `SET_IDLE`.
     Class,
     /// A request the vendor defines.
     Vendor,
@@ -73,7 +67,7 @@ impl RequestType {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::{Direction, Recipient, RequestKind, RequestType};
+    /// use universal_serial_bus_host::request::{Direction, Recipient, RequestKind, RequestType};
     ///
     /// let to_interface = RequestType::new(Direction::HostToDevice, RequestKind::Class, Recipient::Interface);
     /// assert_eq!(to_interface.get(), 0x21);
@@ -107,7 +101,7 @@ impl RequestType {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::{Direction, Recipient, RequestType};
+    /// use universal_serial_bus_host::request::{Direction, Recipient, RequestType};
     ///
     /// # fn main() {
     /// #     assert!(example().is_some());
@@ -132,9 +126,9 @@ impl RequestType {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::SetupPacket;
+    /// use universal_serial_bus_host::request::SetupPacket;
     ///
-    /// assert_eq!(SetupPacket::set_boot_protocol(0).request_type.get(), 0x21);
+    /// assert_eq!(SetupPacket::set_configuration(1).request_type.get(), 0x00);
     /// ```
     pub const fn get(self) -> u8 {
         self.0
@@ -145,7 +139,7 @@ impl RequestType {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::{Direction, SetupPacket};
+    /// use universal_serial_bus_host::request::{Direction, SetupPacket};
     ///
     /// assert_eq!(SetupPacket::get_descriptor(1, 0, 18).request_type.direction(), Direction::DeviceToHost);
     /// ```
@@ -162,9 +156,9 @@ impl RequestType {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::{RequestKind, SetupPacket};
+    /// use universal_serial_bus_host::request::{RequestKind, SetupPacket};
     ///
-    /// assert_eq!(SetupPacket::set_idle_forever(0).request_type.kind(), RequestKind::Class);
+    /// assert_eq!(SetupPacket::set_configuration(1).request_type.kind(), RequestKind::Standard);
     /// ```
     pub const fn kind(self) -> RequestKind {
         match (self.0 >> 5) & 0x3 {
@@ -179,7 +173,7 @@ impl RequestType {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::{Recipient, SetupPacket};
+    /// use universal_serial_bus_host::request::{Recipient, SetupPacket};
     ///
     /// assert_eq!(SetupPacket::set_configuration(1).request_type.recipient(), Recipient::Device);
     /// ```
@@ -224,8 +218,8 @@ impl SetupPacket {
     /// The first request a host sends, for the first eight bytes of the device descriptor:
     ///
     /// ```
-    /// use universal_serial_bus::descriptor::DEVICE;
-    /// use universal_serial_bus::request::SetupPacket;
+    /// use universal_serial_bus_host::descriptor::DEVICE;
+    /// use universal_serial_bus_host::request::SetupPacket;
     ///
     /// let packet = SetupPacket::get_descriptor(DEVICE, 0, 8);
     /// assert_eq!(packet.to_le_bytes(), [0x80, 6, 0, 1, 0, 0, 8, 0]);
@@ -249,7 +243,7 @@ impl SetupPacket {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::SetupPacket;
+    /// use universal_serial_bus_host::request::SetupPacket;
     ///
     /// assert_eq!(SetupPacket::set_configuration(1).to_le_bytes(), [0, 9, 1, 0, 0, 0, 0, 0]);
     /// ```
@@ -267,68 +261,12 @@ impl SetupPacket {
         }
     }
 
-    /// HID `SET_PROTOCOL` to the boot protocol, on `interface`. HID 1.11 section 7.2.6 says a host
-    /// should send it rather than assume the protocol, because every device starts in report
-    /// protocol. Some keyboards stall it and send boot reports anyway, so a host may go on after a
-    /// stall here; whether it does is the host's choice, and this crate only builds the packet.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use universal_serial_bus::request::SetupPacket;
-    ///
-    /// assert_eq!(SetupPacket::set_boot_protocol(0).to_le_bytes(), [0x21, 0x0b, 0, 0, 0, 0, 0, 0]);
-    /// ```
-    pub const fn set_boot_protocol(interface: u8) -> SetupPacket {
-        SetupPacket {
-            request_type: RequestType::new(
-                Direction::HostToDevice,
-                RequestKind::Class,
-                Recipient::Interface,
-            ),
-            request: SET_PROTOCOL,
-            value: BOOT_PROTOCOL,
-            index: interface as u16,
-            length: 0,
-        }
-    }
-
-    /// HID `SET_IDLE` with a duration of zero on `interface`, for every report (report id 0): the
-    /// device reports only when something changes. HID 1.11 section 7.2.4 calls a duration of zero
-    /// indefinite, and recommends that a keyboard start at 500 milliseconds, so a device left at
-    /// its default resends its unchanged report every 500 milliseconds while a key is held. A host
-    /// that times key repeat itself (Appendix F.4) gains nothing from those reports: [`changes`]
-    /// finds no change in them. This request stops them.
-    ///
-    /// [`changes`]: crate::boot_keyboard::changes
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use universal_serial_bus::request::SetupPacket;
-    ///
-    /// assert_eq!(SetupPacket::set_idle_forever(1).to_le_bytes(), [0x21, 0x0a, 0, 0, 1, 0, 0, 0]);
-    /// ```
-    pub const fn set_idle_forever(interface: u8) -> SetupPacket {
-        SetupPacket {
-            request_type: RequestType::new(
-                Direction::HostToDevice,
-                RequestKind::Class,
-                Recipient::Interface,
-            ),
-            request: SET_IDLE,
-            value: 0,
-            index: interface as u16,
-            length: 0,
-        }
-    }
-
     /// Whether a data stage, if there is one, flows device to host.
     ///
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::SetupPacket;
+    /// use universal_serial_bus_host::request::SetupPacket;
     ///
     /// assert!(SetupPacket::get_descriptor(2, 0, 9).is_device_to_host());
     /// assert!(!SetupPacket::set_configuration(1).is_device_to_host());
@@ -343,7 +281,7 @@ impl SetupPacket {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::SetupPacket;
+    /// use universal_serial_bus_host::request::SetupPacket;
     ///
     /// assert_eq!(SetupPacket::set_configuration(1).to_u64(), 0x0000_0000_0001_0900);
     /// ```
@@ -359,7 +297,7 @@ impl SetupPacket {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::SetupPacket;
+    /// use universal_serial_bus_host::request::SetupPacket;
     ///
     /// let bytes = SetupPacket::get_descriptor(2, 0, 34).to_le_bytes();
     /// assert_eq!(bytes, [0x80, 6, 0, 2, 0, 0, 34, 0]);
@@ -392,15 +330,15 @@ impl SetupPacket {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus::request::SetupPacket;
+    /// use universal_serial_bus_host::request::SetupPacket;
     ///
     /// # fn main() {
     /// #     assert!(example().is_some());
     /// # }
     /// # fn example() -> Option<()> {
-    /// let packet = SetupPacket::parse(&[0x21, 0x0b, 0, 0, 1, 0, 0, 0])?;
-    /// assert_eq!(packet, SetupPacket::set_boot_protocol(1));
-    /// assert_eq!(SetupPacket::parse(&[0x21, 0x0b]), None);
+    /// let packet = SetupPacket::parse(&[0, 9, 1, 0, 0, 0, 0, 0])?;
+    /// assert_eq!(packet, SetupPacket::set_configuration(1));
+    /// assert_eq!(SetupPacket::parse(&[0, 9]), None);
     /// # Some(())
     /// # }
     /// ```
@@ -445,15 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn the_class_requests_are_sent_to_the_interface() {
-        assert_eq!(
-            SetupPacket::set_boot_protocol(2).to_u64().to_le_bytes(),
-            [0x21, 0x0b, 0, 0, 2, 0, 0, 0]
-        );
-        assert_eq!(
-            SetupPacket::set_idle_forever(0).to_u64().to_le_bytes(),
-            [0x21, 0x0a, 0, 0, 0, 0, 0, 0]
-        );
+    fn set_configuration_is_sent_to_the_device() {
         assert_eq!(
             SetupPacket::set_configuration(1).to_u64().to_le_bytes(),
             [0x00, 0x09, 1, 0, 0, 0, 0, 0]
@@ -525,7 +455,7 @@ mod tests {
         let interface = SetupPacket {
             index: 0x0102,
             value: 0x0304,
-            ..SetupPacket::set_idle_forever(0)
+            ..SetupPacket::set_configuration(0)
         };
         assert_eq!(interface.to_le_bytes()[2..6], [0x04, 0x03, 0x02, 0x01]);
         assert_eq!(

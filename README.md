@@ -1,31 +1,41 @@
-# universal_serial_bus
+# universal_serial_bus_host
 
-[![check](https://github.com/partsfoundry/universal_serial_bus/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/partsfoundry/universal_serial_bus/actions/workflows/ci.yml?query=branch%3Amain)
-[![proofs](https://github.com/partsfoundry/universal_serial_bus/actions/workflows/proofs.yml/badge.svg?branch=main)](https://github.com/partsfoundry/universal_serial_bus/actions/workflows/proofs.yml?query=branch%3Amain)
-[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/partsfoundry/universal_serial_bus#license)
-[![minimum Rust version](https://img.shields.io/badge/rust-1.85%2B-blue.svg)](https://github.com/partsfoundry/universal_serial_bus/blob/main/Cargo.toml)
+[![check](https://github.com/partsfoundry/universal_serial_bus_host/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/partsfoundry/universal_serial_bus_host/actions/workflows/ci.yml?query=branch%3Amain)
+[![proofs](https://github.com/partsfoundry/universal_serial_bus_host/actions/workflows/proofs.yml/badge.svg?branch=main)](https://github.com/partsfoundry/universal_serial_bus_host/actions/workflows/proofs.yml?query=branch%3Amain)
+[![license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/partsfoundry/universal_serial_bus_host#license)
+[![minimum Rust version](https://img.shields.io/badge/rust-1.85%2B-blue.svg)](https://github.com/partsfoundry/universal_serial_bus_host/blob/main/Cargo.toml)
 
-The host side of a Universal Serial Bus (USB) boot keyboard, as pure computation: what a device
-says about itself, what a host asks it, and what a boot report means. Every byte this crate parses
-came from a device a stranger plugged in, so each parser bounds its walk, checks every length before
-it reads through it, and answers a refusal that names what was wrong. The crate touches no hardware,
-allocates nothing and contains no `unsafe` code. It is the half of a keyboard driver that is about
-USB and not about the host controller. It is the device-side counterpart of nothing: it builds no
-device and drives no controller.
+The host side of Universal Serial Bus (USB) chapter 9, as pure computation: what a device says
+about itself, what a host asks it, and, one module per device class, what a class adds. Every byte
+this crate parses came from a device a stranger plugged in, so each parser bounds its walk, checks
+every length before it reads through it, and answers a refusal that names what was wrong. The crate
+touches no hardware, allocates nothing and contains no `unsafe` code. It is the half of a host
+driver that is about USB and not about the host controller: it builds no device and drives no
+controller.
 
 ## What it does
 
-- `descriptor` parses the device descriptor and the configuration header, and walks a configuration
-  one descriptor at a time (`Descriptors`). On that walk it finds the boot keyboard's interrupt
-  endpoint, the direction `IN`, device to host (`find_boot_keyboard`). It also reads the device's
+The crate root, `descriptor` and `request` hold chapter 9 of the USB 2.0 specification, which every
+device speaks:
+
+- `descriptor` parses the device descriptor, the configuration header, and the interface and
+  endpoint descriptors. It walks a configuration one descriptor at a time (`Descriptors`), and one
+  typed descriptor at a time (`ConfigurationWalk`), which reads each interface and endpoint into its
+  fields and pairs each endpoint with the interface it belongs to. It also reads the device's
   `bMaxPacketSize0` from the first eight bytes of its device descriptor
   (`control_packet_size_code`) and turns it into bytes for a given speed.
-- `request` builds the four setup packets a host sends to bring a boot keyboard up: `GET_DESCRIPTOR`,
-  `SET_CONFIGURATION`, `SET_PROTOCOL` and `SET_IDLE`, with a typed `bmRequestType`, and turns a
-  setup packet into its eight wire bytes and back.
-- `boot_keyboard` parses the eight-byte boot report and computes the difference of two reports as an
-  iterator of press and release events in Human Interface Device (HID) usages. `evdev_code` maps a
-  usage to a Linux evdev key code, for a keymap that already reads those.
+- `request` builds the standard setup packets `GET_DESCRIPTOR` and `SET_CONFIGURATION`, with a
+  typed `bmRequestType` from which a class builds its own requests, and turns a setup packet into
+  its eight wire bytes and back.
+
+Each device class is a module of its own. There is one today:
+
+- `boot_keyboard`, a keyboard that speaks the Human Interface Device (HID) boot protocol. It finds
+  the keyboard's interrupt endpoint, the direction `IN`, device to host, on the configuration walk
+  (`find_boot_keyboard`), and refuses with its own error, `BootKeyboardError`. It builds the class
+  requests `SET_PROTOCOL` and `SET_IDLE`. It parses the eight-byte boot report and computes the
+  difference of two reports as an iterator of press and release events in HID usages. `evdev_code`
+  maps a usage to a Linux evdev key code, for a keymap that already reads those.
 
 ## EXAMPLES
 
@@ -33,11 +43,11 @@ Find a boot keyboard's endpoint in its configuration, then turn two of its repor
 changes:
 
 ```rust
-use universal_serial_bus::DescriptorError;
-use universal_serial_bus::boot_keyboard::{BootReport, KeyAction, changes, evdev_code};
-use universal_serial_bus::descriptor::find_boot_keyboard;
+use universal_serial_bus_host::boot_keyboard::{
+    BootKeyboardError, BootReport, KeyAction, changes, evdev_code, find_boot_keyboard,
+};
 
-fn main() -> Result<(), DescriptorError> {
+fn main() -> Result<(), BootKeyboardError> {
     // A boot keyboard's configuration as QEMU's `usb-kbd` reports it, trimmed to what matters.
     let configuration = [
         9, 2, 34, 0, 1, 1, 0, 0xa0, 50, // configuration 1, 34 bytes, one interface
@@ -64,23 +74,38 @@ fn main() -> Result<(), DescriptorError> {
 
 ## What is proven
 
-Six [Kani](https://github.com/model-checking/kani) harnesses, in `src/verification.rs`. Each proof
-holds for every input up to the bound it names.
+Eight [Kani](https://github.com/model-checking/kani) harnesses, in `src/verification.rs`. Each
+proof holds for every input up to the bound it names. Five are about chapter 9:
 
-- `the_header_parsers_are_total`: for every byte string of up to 20 bytes, the device descriptor
-  and configuration header parsers and `control_packet_size_code` never panic.
+- `the_header_parsers_are_total`: for every byte string of up to 20 bytes, the device descriptor,
+  configuration header, interface descriptor and endpoint descriptor parsers and
+  `control_packet_size_code` never panic.
 - `the_descriptor_walk_is_total_and_yields_whole_descriptors`: for every configuration of up to 25
   bytes, `Descriptors` never panics. Every descriptor it yields lies inside the buffer and
   `wTotalLength`, starts where the last one ended and carries its own length, and an interface or
   endpoint descriptor holds its fixed layout. A walk begins only over a buffer that holds all of
   `wTotalLength`, and a walk that ends without a refusal ends exactly there.
-- `the_configuration_walk_is_total_and_accepts_only_an_interrupt_in`: for every configuration of
-  up to 25 bytes, the walk never panics, and what it accepts is an interrupt `IN` endpoint numbered
-  above zero.
-- `two_interfaces_are_walked_as_two`: for one fixed 41-byte shape of two interfaces, with every
-  `wTotalLength` up to 41 and the buffer cut at every length, the walk answers only a boot
-  keyboard's endpoint, and a refusal names a boot interface the configuration holds. The walk
-  refuses a buffer shorter than its `wTotalLength` as `DescriptorError::Incomplete`.
+- `the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface`: for every
+  configuration of up to 25 bytes, `ConfigurationWalk` never panics, yields an endpoint descriptor
+  as an endpoint exactly when an interface came before it, and pairs it with the last interface it
+  yielded.
+- `two_interfaces_pair_their_own_endpoints`: one fixed 41-byte shape holds two interfaces with an
+  endpoint after each, and the buffer is cut at every length. The walk yields each interface and
+  endpoint in order, read from its own bytes, and pairs each endpoint with its own interface.
+
+Two are about the boot keyboard's interface match:
+
+- `the_boot_keyboard_match_is_total_and_accepts_only_an_interrupt_in`: for every configuration of
+  up to 25 bytes, `find_boot_keyboard` never panics, and what it accepts is an interrupt `IN`
+  endpoint numbered above zero.
+- `two_boot_keyboard_interfaces_are_matched_as_two`: the same fixed 41-byte shape, with every
+  `wTotalLength` up to 41 and the buffer cut at every length. The match answers only an endpoint of
+  a boot keyboard interface at alternate setting 0, and a refusal names a boot interface the
+  configuration holds. A buffer shorter than its `wTotalLength` is refused as
+  `DescriptorError::Incomplete`.
+
+Two are about the boot report:
+
 - `two_reports_produce_a_bounded_number_of_events`: for every pair of eight-byte reports,
   `changes` yields at most twenty changes.
 - `two_reports_produce_their_events_in_order`: for every pair of reports, modifiers come first in
@@ -89,7 +114,7 @@ holds for every input up to the bound it names.
   usage other than a modifier held in exactly one of the two reports.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
-one is what a real composite keyboard sends. The unit tests walk several, and a fuzz target in
+one is what a real composite device sends. The unit tests walk several, and a fuzz target in
 `fuzz/` reaches the rest. The converse of the report proof, that every key which changed produces an
 event, has tests and no proof.
 
@@ -128,7 +153,7 @@ cargo kani setup
 
 CI uses version 0.68.0, and another version may verify differently.
 
-Then `cargo kani`, from the crate's directory, runs all six harnesses. On a Linux `x86_64` host that
+Then `cargo kani`, from the crate's directory, runs all eight harnesses. On a Linux `x86_64` host that
 takes about 6.5 minutes and peaks near 2.2 gigabytes of memory. To run one harness, give its full
 path and `--exact`:
 
@@ -145,13 +170,13 @@ A passing run prints several lines that look alarming. Expect all of them:
 - Hundreds of `aborting path on assume(false)` lines. They mark paths that a harness's assumptions
   rule out.
 - Checks described as unreachable code. They report code that cannot run, and none is a failure.
-- Six checks, one in each harness, described as `internal error: entered unreachable code`, in
+- Checks, one or more in each harness, described as `internal error: entered unreachable code`, in
   `kani::rustc_intrinsics::ToISize`, inside Kani's own library. Each reads `Status: SUCCESS`: the
   description names what the check guards, and the check passed.
 - Source paths under `/home/runner/.rustup`, a directory that does not exist on your machine. They
   come from the toolchain Kani ships.
 
-Trust the last line of the run: `Complete - 6 successfully verified harnesses, 0 failures, 6 total.`
+Trust the last line of the run: `Complete - 8 successfully verified harnesses, 0 failures, 8 total.`
 
 ### Running one falsification patch
 
@@ -173,13 +198,13 @@ line the patch exposed. `git checkout -- src` reverts the patch.
 ### Fuzzing
 
 Two cargo-fuzz targets in `fuzz/`, which the crates.io package leaves out, reach what the proofs
-bound. `universal_serial_bus_configuration` feeds arbitrary bytes to the descriptor parsers and
-the walk. `universal_serial_bus_boot_report_changes` feeds two arbitrary reports to the report
+bound. `universal_serial_bus_host_configuration` feeds arbitrary bytes to the descriptor parsers,
+the configuration walk and the boot keyboard match. `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report
 parser and `changes`. They need cargo-fuzz and a nightly toolchain. From the repository root:
 
 ```sh
 cargo install --locked cargo-fuzz
-cargo +nightly fuzz run universal_serial_bus_configuration -- -max_total_time=60
+cargo +nightly fuzz run universal_serial_bus_host_configuration -- -max_total_time=60
 ```
 
 Without `-max_total_time` a target runs until it finds a crash or you stop it. Each target keeps
@@ -188,21 +213,24 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
 
 ## BUGS
 
-- Boot protocol only: the crate finds a keyboard by its interface triple (class 3, subclass 1,
-  protocol 1), parses no HID report descriptor, and refuses a device with no boot interface as
-  `DescriptorError::NoBootKeyboard`.
+- One device class: the crate has the boot keyboard module and no other. It does not track a
+  device's states (attached, powered, default, addressed, configured), does not enumerate a device
+  for the caller, and has no hub class.
+- Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
+  subclass 1, protocol 1), parses no HID report descriptor, and refuses a device with no boot
+  interface as `BootKeyboardError::NoBootKeyboard`.
 - One keyboard: `find_boot_keyboard` answers the first endpoint, in the order the device sent
   them, that is interrupt `IN`, numbered above 0, at least eight bytes wide and beneath a boot
-  keyboard interface at alternate setting 0. The walk passes over a boot keyboard interface
-  with no such endpoint for a later one, and a narrow endpoint for a wider one after it. A keyboard offered
-  only at another alternate setting is not found (`DescriptorError::NoBootKeyboard`). The crate
-  reports no second keyboard.
+  keyboard interface at alternate setting 0. The match passes over a boot keyboard interface with
+  no such endpoint for a later one, and a narrow endpoint for a wider one after it. A keyboard
+  offered only at another alternate setting is not found (`BootKeyboardError::NoBootKeyboard`).
+  The crate reports no second keyboard.
 - No key repeat: a boot keyboard reports state, not events, and typematic repeat is the host's job.
 - No lock state and no light-emitting diodes (LEDs): the crate reports the lock keys as key presses,
   keeps no Caps Lock or Num Lock state and builds no request that sets a keyboard's LEDs.
 
 The references are the USB 2.0 and 3.2 specifications for the descriptors and requests, and the HID
-1.11 specification and Usage Tables 1.5 for the report.
+1.11 specification and Usage Tables 1.5 for the boot keyboard.
 
 ## Minimum Rust version
 
@@ -218,5 +246,5 @@ cargo +1.85 build --lib --target x86_64-unknown-none
 
 ## License
 
-Licensed under either of the MIT license ([LICENSE-MIT](https://github.com/partsfoundry/universal_serial_bus/blob/main/LICENSE-MIT)) or the Apache License,
-Version 2.0 ([LICENSE-APACHE](https://github.com/partsfoundry/universal_serial_bus/blob/main/LICENSE-APACHE)), at your option.
+Licensed under either of the MIT license ([LICENSE-MIT](https://github.com/partsfoundry/universal_serial_bus_host/blob/main/LICENSE-MIT)) or the Apache License,
+Version 2.0 ([LICENSE-APACHE](https://github.com/partsfoundry/universal_serial_bus_host/blob/main/LICENSE-APACHE)), at your option.

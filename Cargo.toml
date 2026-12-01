@@ -1,12 +1,12 @@
 [package]
-name = "universal_serial_bus"
+name = "universal_serial_bus_host"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "The host side of a USB boot keyboard as pure computation: descriptors, setup packets and the boot report, proven total with Kani"
+description = "The host side of USB chapter 9 as pure computation: descriptors, the configuration walk and setup packets, with a boot keyboard class module, proven total with Kani"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/partsfoundry/universal_serial_bus"
-documentation = "https://docs.rs/universal_serial_bus"
+repository = "https://github.com/partsfoundry/universal_serial_bus_host"
+documentation = "https://docs.rs/universal_serial_bus_host"
 readme = "README.md"
 include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE-*"]
 keywords = ["usb", "hid", "keyboard", "no-std", "kani"]
@@ -14,9 +14,9 @@ categories = ["no-std", "embedded", "hardware-support"]
 publish = false     # held until the maintainers decide the first release
 
 # no_std for a driver, std for host tests. What a Universal Serial Bus (USB) device says about
-# itself (descriptors), what a host asks it (setup packets), and what a boot protocol keyboard's
-# eight-byte report means. Every byte this crate parses came from a device a stranger plugged in,
-# so it is written to refuse rather than to trust, and it is the part of a keyboard driver the model
+# itself (descriptors), what a host asks it (setup packets), and, one module per device class,
+# what a class adds (the boot keyboard's interface match, requests and eight-byte report). Every byte this crate parses came from a device a stranger plugged in,
+# so it is written to refuse rather than to trust, and it is the part of a driver the model
 # checker reaches.
 
 [lints.rust]

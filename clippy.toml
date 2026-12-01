@@ -1,1 +1,1 @@
-doc-valid-idents = ["universal_serial_bus", ".."]
+doc-valid-idents = ["universal_serial_bus_host", ".."]

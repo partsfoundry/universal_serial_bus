@@ -6,6 +6,17 @@ sentence beside it.
 ## Unreleased
 
 - First version.
+- The package is `universal_serial_bus_host`, the host side of Universal Serial Bus (USB) chapter 9 for any device, with
+  one module per device class. The crate root, `descriptor` and `request` hold chapter 9 only, and
+  the boot keyboard is the first class module.
+- `ConfigurationWalk` walks a configuration one typed descriptor at a time, reading each
+  `InterfaceDescriptor` and `EndpointDescriptor` and pairing each endpoint with its interface.
+  `InterfaceDescriptor::parse` and `EndpointDescriptor::parse` read one descriptor each.
+- `find_boot_keyboard`, `BootKeyboard`, the class constants and the class requests
+  `set_boot_protocol` and `set_idle_forever` live in `boot_keyboard`, and `find_boot_keyboard`
+  matches on `ConfigurationWalk`. Its refusals are `BootKeyboardError`, which wraps a
+  `DescriptorError` for a refused configuration; `DescriptorError` names chapter 9 faults only.
+- The class code is `CLASS_HUMAN_INTERFACE_DEVICE`, spelled out, with `HID` as its alias.
 - The three raw `bmRequestType` bit masks are private. A caller builds a `RequestType` instead.
 - `DescriptorError`, its struct variants, `Speed`, `DeviceDescriptor`, `ConfigurationHeader`
   and `BootKeyboard` are non-exhaustive, so a later release can add a variant or a field without

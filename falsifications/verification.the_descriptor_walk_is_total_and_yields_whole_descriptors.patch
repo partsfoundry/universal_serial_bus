@@ -1,4 +1,4 @@
-Falsifies `universal_serial_bus::verification::the_descriptor_walk_is_total_and_yields_whole_descriptors`.
+Falsifies `universal_serial_bus_host::verification::the_descriptor_walk_is_total_and_yields_whole_descriptors`.
 
 The defect: the walk checks only that a descriptor holds its own length and type, and no longer
 that an interface or endpoint descriptor holds its fixed layout. A two-byte endpoint descriptor is
@@ -8,9 +8,10 @@ past its end, into the next descriptor or out of the buffer.
 Expected to fail: the harness's "it holds its fixed layout" assertion.
 
 diff --git a/src/descriptor.rs b/src/descriptor.rs
+index e6560a8..73eb751 100644
 --- a/src/descriptor.rs
 +++ b/src/descriptor.rs
-@@ -541,9 +541,6 @@ impl<'a> Iterator for Descriptors<'a> {
+@@ -705,9 +705,6 @@ impl<'a> Iterator for Descriptors<'a> {
              ENDPOINT => ENDPOINT_DESCRIPTOR_BYTES,
              _ => 2,
          };

@@ -9,21 +9,21 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-universal_serial_bus = { path = ".." }
+universal_serial_bus_host = { path = ".." }
 
 [workspace]
 members = ["."]
 
 [[bin]]
-name = "universal_serial_bus_configuration"
-path = "fuzz_targets/universal_serial_bus_configuration.rs"
+name = "universal_serial_bus_host_configuration"
+path = "fuzz_targets/universal_serial_bus_host_configuration.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "universal_serial_bus_boot_report_changes"
-path = "fuzz_targets/universal_serial_bus_boot_report_changes.rs"
+name = "universal_serial_bus_host_boot_report_changes"
+path = "fuzz_targets/universal_serial_bus_host_boot_report_changes.rs"
 test = false
 doc = false
 bench = false
