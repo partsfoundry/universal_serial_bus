@@ -38,6 +38,10 @@ sentence beside it.
 - The package ships only the source, the README, the changelog and the licenses.
 - `DescriptorError` implements `Display` and `core::error::Error`, so a caller can print it or
   return it through `?` into a boxed error.
+- The `boot_mouse` class module: `find_boot_mouse` matches a boot mouse's interrupt
+  `IN` endpoint on `ConfigurationWalk`, `BootMouseError` wraps a `DescriptorError` for a refused
+  configuration, and `MouseReport` reads the buttons and the X and Y moves of a boot report. Its
+  tests read QEMU's `usb-mouse` configuration and reports, captured from a Linux guest.
 - The descriptor parsers' error is `DescriptorError`, a name that ends in `Error`, and a
   malformed descriptor's position is its field `offset`.
 - The walk reads exactly `wTotalLength` bytes. It refuses a shorter buffer as the new

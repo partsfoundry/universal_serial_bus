@@ -42,6 +42,12 @@ Each device class is a module of its own. There are two today:
   requests `SET_PROTOCOL` and `SET_IDLE`. It parses the eight-byte boot report and computes the
   difference of two reports as an iterator of press and release events in HID usages. `evdev_code`
   maps a usage to a Linux evdev key code, for a keymap that already reads those.
+- `boot_mouse`, a mouse that speaks the HID boot protocol. It finds the mouse's interrupt `IN`
+  endpoint on the configuration walk (`find_boot_mouse`) and refuses with its own error,
+  `BootMouseError`. It parses the boot report of at least three bytes: the buttons, then the moves
+  along X and Y as signed bytes (`MouseReport`). A host configures it with the keyboard
+  module's `set_boot_protocol` and `set_idle_forever`, which build the same requests for any boot
+  interface.
 - `hub`, a USB 2.0 hub, from chapter 11. It parses the hub descriptor (`HubDescriptor`): the port
   count, how the hub switches power and reports over-current, how long a port takes to power up,
   and which ports hold a device that cannot be unplugged. It builds the class requests
@@ -149,9 +155,9 @@ fn main() -> Result<(), HubError> {
 
 ## What is proven
 
-Thirteen [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`
-and two in the `verification` module of `src/device_state.rs`. Each proof holds for every input up
-to the bound it names. Five are about the descriptors of chapter 9:
+Fifteen [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`,
+and each later module's in a `verification` module at the end of its own file. Each proof holds for
+every input up to the bound it names. Five are about the descriptors of chapter 9:
 
 - `the_header_parsers_are_total`: for every byte string of up to 20 bytes, the device descriptor,
   configuration header, interface descriptor and endpoint descriptor parsers and
@@ -212,6 +218,15 @@ Three are about the hub:
   bytes, `find_hub` never panics, and what it accepts is an interrupt `IN` endpoint numbered above
   zero with room for a bitmap.
 
+Two are about the boot mouse, in `src/boot_mouse.rs`:
+
+- `the_boot_mouse_match_is_total_and_accepts_only_an_interrupt_in`: for every configuration of up
+  to 25 bytes, `find_boot_mouse` never panics, and what it accepts is an interrupt `IN` endpoint
+  numbered above zero, at least three bytes wide.
+- `the_mouse_report_parser_is_total_and_reads_the_first_three_bytes`: for every buffer of up to
+  eight bytes, `MouseReport::parse` never panics, accepts exactly the buffers of three bytes or
+  more, and reads the buttons, X and Y from bytes 0, 1 and 2.
+
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
 one is what a real composite device sends. The unit tests walk several, and a fuzz target in
 `fuzz/` reaches the rest. The converse of the report proof, that every key which changed produces an
@@ -252,7 +267,7 @@ cargo kani setup
 
 CI uses version 0.68.0, and another version may verify differently.
 
-Then `cargo kani`, from the crate's directory, runs all thirteen harnesses. On a Linux `x86_64` host
+Then `cargo kani`, from the crate's directory, runs all fifteen harnesses. On a Linux `x86_64` host
 that takes about 10 minutes and peaks near 2.2 gigabytes of memory. To run one harness, give its full
 path and `--exact`:
 
@@ -275,7 +290,7 @@ A passing run prints several lines that look alarming. Expect all of them:
 - Source paths under `/home/runner/.rustup`, a directory that does not exist on your machine. They
   come from the toolchain Kani ships.
 
-Trust the last line of the run: `Complete - 13 successfully verified harnesses, 0 failures, 13 total.`
+Trust the last line of the run: `Complete - 15 successfully verified harnesses, 0 failures, 15 total.`
 
 ### Running one falsification patch
 
@@ -285,9 +300,9 @@ cargo kani --harness verification::the_header_parsers_are_total --exact   # ends
 git checkout -- src
 ```
 
-The harness name is the part of the patch's file name after `verification.`. A patch whose name
-starts with `device_state.verification.` falsifies a harness in `src/device_state.rs`, and its
-full path is `device_state::verification::` and that name. The run ends with
+The harness name is the part of the patch's file name after `verification.`. The module path is
+the part up to it, with `::` for each dot: the patch `device_state.verification.<harness>.patch`
+replays with `--harness device_state::verification::<harness>`. The run ends with
 `Complete - 0 successfully verified harnesses, 1 failures, 1 total.`. Which checks fail depends on
 what the harness proves. A harness with assertions fails at the assertion the patch breaks, and the
 failed check carries the assertion's message. A harness that proves only that a function never
@@ -300,8 +315,8 @@ line the patch exposed. `git checkout -- src` reverts the patch.
 
 Two cargo-fuzz targets in `fuzz/`, which the crates.io package leaves out, reach what the proofs
 bound. `universal_serial_bus_host_configuration` feeds arbitrary bytes to the descriptor parsers,
-the configuration walk, the boot keyboard and hub matches, the hub descriptor and status parsers
-and the status change bitmap reader. `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report
+the configuration walk, the boot keyboard, boot mouse and hub matches, the hub descriptor and
+status parsers and the status change bitmap reader. `universal_serial_bus_host_boot_report_changes` feeds two arbitrary reports to the report
 parser and `changes`. They need cargo-fuzz and a nightly toolchain. From the repository root:
 
 ```sh
@@ -315,8 +330,8 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
 
 ## BUGS
 
-- Two device classes: the crate has the boot keyboard and hub modules and no other. It does not
-  enumerate a device for the caller.
+- Three device classes: the crate has the boot keyboard, boot mouse and hub modules and no other.
+  It does not enumerate a device for the caller.
 - Device states without timing: `device_state` takes a request as an event only once the device
   has acknowledged it, and does not check a `SET_CONFIGURATION` value against the device's
   configuration descriptors. It does not wait out reset recovery or the settle time after
@@ -340,9 +355,15 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
 - No lock state and no light-emitting diodes (LEDs): the crate reports the lock keys as key presses,
   keeps no Caps Lock or Num Lock state and builds no request that sets a keyboard's LEDs.
 
+- Boot mouse only: `find_boot_mouse` finds a mouse by its interface triple (class 3, subclass 1,
+  protocol 2) at alternate setting 0, as `find_boot_keyboard` finds a keyboard. A device with no
+  boot mouse interface, a tablet among them, is refused as `BootMouseError::NoBootMouse`.
+  `MouseReport` reads the three bytes the boot protocol promises. A wheel, and buttons past the
+  third, are the device's own bytes and bits, which the caller reads from the buffer itself.
+
 The references are the USB 2.0 and 3.2 specifications for the descriptors and requests, and the HID
-1.11 specification and Usage Tables 1.5 for the boot keyboard. The hub module follows chapter 11 of
-USB 2.0, and its unit tests replay a session captured from QEMU's `usb-hub`.
+1.11 specification and Usage Tables 1.5 for the boot keyboard and the boot mouse. The hub module
+follows chapter 11 of USB 2.0, and its unit tests replay a session captured from QEMU's `usb-hub`.
 
 ## Minimum Rust version
 

@@ -1,0 +1,21 @@
+Falsifies `universal_serial_bus_host::boot_mouse::verification::the_mouse_report_parser_is_total_and_reads_the_first_three_bytes`.
+
+The defect: the length check is off by one and lets a two-byte buffer through, so the parser reads
+byte 2 past the end of the buffer.
+
+Expected to fail: an `index out of bounds` check at the read of `bytes[2]`, and the harness's
+`assert!(parsed.is_some() == (len >= MINIMUM_REPORT_BYTES), "exactly three or more")`.
+
+diff --git a/src/boot_mouse.rs b/src/boot_mouse.rs
+index 42746df..c86c3c3 100644
+--- a/src/boot_mouse.rs
++++ b/src/boot_mouse.rs
+@@ -276,7 +276,7 @@ impl MouseReport {
+     /// # }
+     /// ```
+     pub fn parse(bytes: &[u8]) -> Option<MouseReport> {
+-        if bytes.len() < MINIMUM_REPORT_BYTES {
++        if bytes.len() < 2 {
+             return None;
+         }
+         Some(MouseReport {
