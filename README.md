@@ -54,9 +54,13 @@ Each device class is a module of its own. There are six today:
   `GetHubDescriptor`, `GetHubStatus`, `GetPortStatus`, `SetPortFeature` and `ClearPortFeature`.
   It parses the hub's and a port's status and change bits (`HubStatus`, `PortStatus`), and reads the
   status change bitmap the hub's interrupt endpoint sends as an iterator of the hub and the ports
-  that changed. `find_hub` finds that endpoint on the configuration walk. Its refusals are
-  `HubError`. It refuses the USB 3 hub descriptor, and names the transaction translator fields a
-  high-speed hub carries without driving the translator.
+  that changed. `find_hub` finds that endpoint on the configuration walk. `power_on_every_port`
+  powers the ports, and `PortConnection` brings one port from a connection to a device the host
+  can enumerate at address 0: it debounces the connection, resets the port, waits for the reset to
+  end and for the device to recover, and clears every change bit on the way, as a plan of requests
+  and waits the host carries out. Its refusals are `HubError` and `PortConnectionError`. It refuses
+  the USB 3 hub descriptor, and names the transaction translator fields a high-speed hub carries
+  without driving the translator.
 - `mass_storage`, a storage device on the bulk-only transport. It finds the interface's bulk `IN`
   and bulk `OUT` endpoints on the configuration walk (`find_mass_storage`), reports the command set
   the device names, and refuses with its own error, `MassStorageError`. It builds the transport's
@@ -168,6 +172,7 @@ fn main() -> Result<(), HubError> {
     assert!(status.is_connected() && status.has_changed(PortChange::Connection));
 
     // Acknowledge the change, then reset the port so the device answers at address 0.
+    // `PortConnection::changed(port)` carries out these steps, with the debounce and the waits.
     let _acknowledge = clear_port_change(port, PortChange::Connection);
     let _reset = set_port_feature(port, PortFeature::Reset);
     Ok(())
@@ -176,7 +181,7 @@ fn main() -> Result<(), HubError> {
 
 ## What is proven
 
-Twenty-four [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`,
+Twenty-five [Kani](https://github.com/model-checking/kani) harnesses: twelve in `src/verification.rs`,
 and each later module's in a `verification` module at the end of its own file. Each proof holds for
 every input up to the bound it names. Five are about the descriptors of chapter 9:
 
@@ -208,9 +213,9 @@ in the proof:
   suspended, only from address, and a device starts in attached. By induction, no sequence of
   events of any length reaches configured without passing through address.
 
-The other eighteen are about the class modules: two each about the boot keyboard's match, the
-boot report and the boot mouse, and three each about the hub, mass storage, any human interface
-device and a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
+The other nineteen are about the class modules: two each about the boot keyboard's match, the
+boot report and the boot mouse, four about the hub, and three each about mass storage, any human
+interface device and a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
 one is what a real composite device sends; unit tests and a fuzz target in `fuzz/` reach those. The
@@ -239,7 +244,7 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all twenty-four harnesses. On a Linux `x86_64` host that takes about 20
+crate's directory, runs all twenty-five harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
@@ -277,8 +282,10 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   `HubError::SuperSpeedHub`, and nothing reads a USB 3 port's status. The hub module builds no
   transaction translator request and selects no alternate setting, so a hub with a translator per
   port runs with one shared translator. It reads no `PortPwrCtrlMask`, builds neither the port test
-  nor the port indicator request, and leaves power budgeting and the timing of power-on and reset
-  to the host.
+  nor the port indicator request, and leaves power budgeting to the host. `PortConnection` clears
+  an over-current change and reports it, and does not power the port again; it suspends and
+  resumes no port. Its debounce and reset timeouts are Linux's, since the specification sets
+  none.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
   subclass 1, protocol 1), parses no HID report descriptor (`human_interface_device` reads one), and
   refuses a device with no boot interface as `BootKeyboardError::NoBootKeyboard`.

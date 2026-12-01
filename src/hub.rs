@@ -11,7 +11,10 @@
 //!
 //! A device found behind a port is enumerated the way any device is: after the port is reset and
 //! enabled, the device answers at address 0, and the host reads its descriptors with the chapter 9
-//! requests of [`crate::request`]. This module holds only what chapter 11 adds.
+//! requests of [`crate::request`]. This module holds only what chapter 11 adds, including the
+//! timing between those steps: [`power_on_every_port`] powers the ports, and [`PortConnection`]
+//! takes one port from a connection through the debounce, the reset and the reset recovery to a
+//! device at address 0, naming each request and each wait for the host to carry out.
 //!
 //! Every byte this module parses came from a hub a stranger plugged in, so each parser checks the
 //! length before it reads and refuses with a [`HubError`] that names what was wrong. Bits the
@@ -25,8 +28,8 @@
 //! full-speed or low-speed device's traffic through a transaction translator, which this module
 //! names and does not drive: [`Hub::protocol`] says how many translators the hub has,
 //! [`HubDescriptor::transaction_translator_think_time_bit_times`] how long each needs between
-//! transactions, and [`PortStatus::speed`] which devices need one. Power budgeting and the timing
-//! of resets and power-on are the host's.
+//! transactions, and [`PortStatus::speed`] which devices need one. Power budgeting is the host's,
+//! and so is keeping time: [`PortConnection`] says how long to wait, and the host waits.
 
 use core::num::NonZeroU8;
 
