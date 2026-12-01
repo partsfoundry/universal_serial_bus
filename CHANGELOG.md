@@ -42,6 +42,13 @@ sentence beside it.
   `IN` endpoint on `ConfigurationWalk`, `BootMouseError` wraps a `DescriptorError` for a refused
   configuration, and `MouseReport` reads the buttons and the X and Y moves of a boot report. Its
   tests read QEMU's `usb-mouse` configuration and reports, captured from a Linux guest.
+- The `mass_storage` class module: `find_mass_storage` matches a bulk-only interface's
+  two bulk endpoints on `ConfigurationWalk` and reports its command set, and `MassStorageError`
+  wraps a `DescriptorError` for a refused configuration. `bulk_only_reset` and
+  `get_maximum_logical_unit` build the class requests, `CommandBlockWrapper` builds the wrapper
+  around each command, and `check_status` refuses a status that section 6.3 calls not valid or
+  not meaningful, as a `CommandStatusError`. Its tests read QEMU's `usb-storage` configurations and
+  bulk traffic, captured from a Linux guest.
 - The descriptor parsers' error is `DescriptorError`, a name that ends in `Error`, and a
   malformed descriptor's position is its field `offset`.
 - The walk reads exactly `wTotalLength` bytes. It refuses a shorter buffer as the new
