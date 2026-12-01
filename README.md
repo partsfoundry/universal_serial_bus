@@ -17,8 +17,9 @@ device and drives no controller.
 
 - `descriptor` parses the device descriptor and the configuration header, and walks a configuration
   one descriptor at a time (`Descriptors`). On that walk it finds the boot keyboard's interrupt
-  endpoint, the direction `IN`, device to host (`find_boot_keyboard`). It also turns the device's
-  `bMaxPacketSize0` into bytes for a given speed.
+  endpoint, the direction `IN`, device to host (`find_boot_keyboard`). It also reads the device's
+  `bMaxPacketSize0` from the first eight bytes of its device descriptor
+  (`control_packet_size_code`) and turns it into bytes for a given speed.
 - `request` builds the four setup packets a host sends to bring a boot keyboard up: `GET_DESCRIPTOR`,
   `SET_CONFIGURATION`, `SET_PROTOCOL` and `SET_IDLE`, with a typed `bmRequestType`, and turns a
   setup packet into its eight wire bytes and back.
@@ -67,22 +68,25 @@ Six [Kani](https://github.com/model-checking/kani) harnesses, in `src/verificati
 holds for every input up to the bound it names.
 
 - `the_header_parsers_are_total`: for every byte string of up to 20 bytes, the device descriptor
-  and configuration header parsers never panic.
+  and configuration header parsers and `control_packet_size_code` never panic.
 - `the_descriptor_walk_is_total_and_yields_whole_descriptors`: for every configuration of up to 25
   bytes, `Descriptors` never panics. Every descriptor it yields lies inside the buffer and
   `wTotalLength`, starts where the last one ended and carries its own length, and an interface or
-  endpoint descriptor holds its fixed layout.
+  endpoint descriptor holds its fixed layout. A walk begins only over a buffer that holds all of
+  `wTotalLength`, and a walk that ends without a refusal ends exactly there.
 - `the_configuration_walk_is_total_and_accepts_only_an_interrupt_in`: for every configuration of
   up to 25 bytes, the walk never panics, and what it accepts is an interrupt `IN` endpoint numbered
   above zero.
-- `two_interfaces_are_walked_as_two`: for one fixed 41-byte shape of two interfaces, cut at every
-  length, the walk answers only a boot keyboard's endpoint, and a refusal names a boot interface
-  the buffer holds.
+- `two_interfaces_are_walked_as_two`: for one fixed 41-byte shape of two interfaces, with every
+  `wTotalLength` up to 41 and the buffer cut at every length, the walk answers only a boot
+  keyboard's endpoint, and a refusal names a boot interface the configuration holds. The walk
+  refuses a buffer shorter than its `wTotalLength` as `DescriptorError::Incomplete`.
 - `two_reports_produce_a_bounded_number_of_events`: for every pair of eight-byte reports,
   `changes` yields at most twenty changes.
 - `two_reports_produce_their_events_in_order`: for every pair of reports, modifiers come first in
-  bit order, then releases, then presses, and each event names a usage held in exactly one of the
-  two reports.
+  bit order, one event for each modifier whose held state changed. A report holds a modifier when
+  byte 0 sets its bit or a key slot carries its usage. Releases follow, then presses, each naming a
+  usage other than a modifier held in exactly one of the two reports.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
 one is what a real composite keyboard sends. The unit tests walk several, and a fuzz target in
@@ -92,8 +96,12 @@ event, has tests and no proof.
 The usage table of `evdev_code` takes its usages and names from the USB Implementers Forum's
 HID Usage Tables 1.5 and its numbers from the `KEY_*` names of Linux's `input-event-codes.h`, an
 Application Binary Interface (ABI) header. It copies no driver text. A unit test compares the table
-with Linux's `hid_keyboard[]` as a cross-check only: the table agrees on 140 of its 144 rows, and
-the four differences are this crate's choices, which `evdev_code` documents.
+with Linux's `hid_keyboard[]` as a cross-check only: the table agrees on 140 of its 144 rows. The
+four that differ are 0x74 `Execute` (no code here, `KEY_OPEN` there), 0x76 `Menu` (`KEY_MENU`
+here, `KEY_PROPS` there), 0x77 `Select` (`KEY_SELECT` here, `KEY_FRONT` there) and 0x86
+`Keypad Equal Sign` (`KEY_KPEQUAL` here, no code there). In each the Usage Tables' name decides.
+Separately, `evdev_code` lists six things the sources leave open and how this crate chose them;
+two of those, 0x74 and 0x86, are among the four rows above, and the rest agree with Linux.
 
 ## Building and testing
 
@@ -136,7 +144,10 @@ A passing run prints several lines that look alarming. Expect all of them:
   never reached them.
 - Hundreds of `aborting path on assume(false)` lines. They mark paths that a harness's assumptions
   rule out.
-- A check described as unreachable code. It reports code that cannot run, and it is no failure.
+- Checks described as unreachable code. They report code that cannot run, and none is a failure.
+- Six checks, one in each harness, described as `internal error: entered unreachable code`, in
+  `kani::rustc_intrinsics::ToISize`, inside Kani's own library. Each reads `Status: SUCCESS`: the
+  description names what the check guards, and the check passed.
 - Source paths under `/home/runner/.rustup`, a directory that does not exist on your machine. They
   come from the toolchain Kani ships.
 
@@ -151,15 +162,41 @@ git checkout -- src
 ```
 
 The harness name is the part of the patch's file name after `verification.`. The run ends with
-`Complete - 0 successfully verified harnesses, 1 failures, 1 total.`, and the failed check names
-the assertion that the patch breaks. `git checkout -- src` reverts the patch.
+`Complete - 0 successfully verified harnesses, 1 failures, 1 total.`. Which checks fail depends on
+what the harness proves. A harness with assertions fails at the assertion the patch breaks, and the
+failed check carries the assertion's message. A harness that proves only that a function never
+panics, such as `the_header_parsers_are_total`, has no assertion of its own. Its patch removes a
+length check, so the failed checks are the panics that check prevented. Here they are many checks
+described as `index out of bounds: the length is less than or equal to the given index`, at the
+line the patch exposed. `git checkout -- src` reverts the patch.
+
+### Fuzzing
+
+Two cargo-fuzz targets in `fuzz/`, which the crates.io package leaves out, reach what the proofs
+bound. `universal_serial_bus_configuration` feeds arbitrary bytes to the descriptor parsers and
+the walk. `universal_serial_bus_boot_report_changes` feeds two arbitrary reports to the report
+parser and `changes`. They need cargo-fuzz and a nightly toolchain. From the repository root:
+
+```sh
+cargo install --locked cargo-fuzz
+cargo +nightly fuzz run universal_serial_bus_configuration -- -max_total_time=60
+```
+
+Without `-max_total_time` a target runs until it finds a crash or you stop it. Each target keeps
+its inputs in `fuzz/corpus/<target>/` and a crashing input in `fuzz/artifacts/<target>/`; git
+ignores both. The weekly fuzz job runs both targets for a bounded time.
 
 ## BUGS
 
 - Boot protocol only: the crate finds a keyboard by its interface triple (class 3, subclass 1,
   protocol 1), parses no HID report descriptor, and refuses a device with no boot interface as
   `DescriptorError::NoBootKeyboard`.
-- The first boot keyboard interface wins; the crate looks for no second keyboard.
+- One keyboard: `find_boot_keyboard` answers the first endpoint, in the order the device sent
+  them, that is interrupt `IN`, numbered above 0, at least eight bytes wide and beneath a boot
+  keyboard interface at alternate setting 0. The walk passes over a boot keyboard interface
+  with no such endpoint for a later one, and a narrow endpoint for a wider one after it. A keyboard offered
+  only at another alternate setting is not found (`DescriptorError::NoBootKeyboard`). The crate
+  reports no second keyboard.
 - No key repeat: a boot keyboard reports state, not events, and typematic repeat is the host's job.
 - No lock state and no light-emitting diodes (LEDs): the crate reports the lock keys as key presses,
   keeps no Caps Lock or Num Lock state and builds no request that sets a keyboard's LEDs.
@@ -169,7 +206,9 @@ The references are the USB 2.0 and 3.2 specifications for the descriptors and re
 
 ## Minimum Rust version
 
-1.85. To check it, install that toolchain and its bare-metal target, then test and build with it:
+1.85, the first release with edition 2024. Rust 1.84 and older stop before compiling anything,
+at the manifest, with ``feature `edition2024` is required``. To check the minimum version, install
+that toolchain and its bare-metal target, then test and build with it:
 
 ```sh
 rustup toolchain install 1.85 --profile minimal --target x86_64-unknown-none

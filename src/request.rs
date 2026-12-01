@@ -267,9 +267,10 @@ impl SetupPacket {
         }
     }
 
-    /// HID `SET_PROTOCOL` to the boot protocol, on `interface`. HID 1.11 section 7.2.6 says a host should
-    /// send it rather than assume the protocol, because every device starts in report protocol; some
-    /// keyboards stall it and report boot anyway, which is why the driver tolerates a stall here.
+    /// HID `SET_PROTOCOL` to the boot protocol, on `interface`. HID 1.11 section 7.2.6 says a host
+    /// should send it rather than assume the protocol, because every device starts in report
+    /// protocol. Some keyboards stall it and send boot reports anyway, so a host may go on after a
+    /// stall here; whether it does is the host's choice, and this crate only builds the packet.
     ///
     /// # Examples
     ///
@@ -292,9 +293,14 @@ impl SetupPacket {
         }
     }
 
-    /// HID `SET_IDLE` with a duration of zero on `interface`: report only when something changes.
-    /// What a boot keyboard defaults to in practice, asked for because a device that repeated
-    /// its last report would look like a key held down to nothing at all.
+    /// HID `SET_IDLE` with a duration of zero on `interface`, for every report (report id 0): the
+    /// device reports only when something changes. HID 1.11 section 7.2.4 calls a duration of zero
+    /// indefinite, and recommends that a keyboard start at 500 milliseconds, so a device left at
+    /// its default resends its unchanged report every 500 milliseconds while a key is held. A host
+    /// that times key repeat itself (Appendix F.4) gains nothing from those reports: [`changes`]
+    /// finds no change in them. This request stops them.
+    ///
+    /// [`changes`]: crate::boot_keyboard::changes
     ///
     /// # Examples
     ///

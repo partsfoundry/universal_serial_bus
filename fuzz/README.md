@@ -8,20 +8,25 @@ cargo +nightly fuzz list
 cargo +nightly fuzz build
 ```
 
-The weekly workflow runs every target for five minutes. To run one by hand, give libFuzzer a scratch directory first, so that what it finds does not land among the committed inputs:
+The weekly workflow runs every target for a bounded time, at most five minutes each. To run one
+by hand for a minute:
 
 ```sh
-mkdir -p "$TMPDIR/work"
-cargo +nightly fuzz run <target> "$TMPDIR/work" corpus/<target>
+cargo +nightly fuzz run <target> -- -max_total_time=60
 ```
 
-Each `corpus/<target>` directory holds the inputs a run starts from. A crash input is not committed: it becomes a regression test in the crate, beside the code it broke.
+libFuzzer keeps the inputs it finds in `corpus/<target>` and a crashing input in
+`artifacts/<target>`, both beside this file, and git ignores both: the corpus is each run's
+working state, not committed inputs. A crash input is not committed either: it becomes a
+regression test in the crate, beside the code it broke.
 
 ## `universal_serial_bus_configuration` and `universal_serial_bus_boot_report_changes`
 
 A USB device is whatever a stranger plugged in, and every descriptor and report it sends is a byte
 string it chose. The configuration target hands one string to the device descriptor parser, the
-configuration header parser and the walk to a boot keyboard. It holds the answer to the one
+control packet size reader, the configuration header parser and the walk to a boot keyboard, and
+hands the walk the same string once more with its `wTotalLength` set to the string's length, so
+that the walk is reached by every input and not only by those whose total fits. It holds the answer to the one
 property the walk exists for: an endpoint it names is an interrupt IN endpoint whose packet size
 fits a boot report. The crate's Kani harnesses prove the walk total up to 25 bytes in any shape and
 41 bytes in one fixed shape, so a longer composite configuration, with lengths and types that

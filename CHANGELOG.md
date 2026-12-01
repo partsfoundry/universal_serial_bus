@@ -29,6 +29,18 @@ sentence beside it.
   return it through `?` into a boxed error.
 - The descriptor parsers' error is `DescriptorError`, a name that ends in `Error`, and a
   malformed descriptor's position is its field `offset`.
+- The walk reads exactly `wTotalLength` bytes. It refuses a shorter buffer as the new
+  `DescriptorError::Incomplete`. It used to stop early and answer `NoInterruptIn`.
+- The walk refuses a descriptor cut by `wTotalLength` and a lone trailing byte as `Malformed`.
+  It used to drop them.
+- `control_packet_size_code` reads the endpoint 0 packet size code from eight bytes. A host reads
+  those eight before it knows the packet size. It checks the length and type first.
+- `changes` reads a modifier usage in a key slot as that modifier. One key given as a bit and a
+  usage now yields one press, not two.
+- The BUGS entry and `find_boot_keyboard` state which endpoint the walk answers.
+- The `SET_IDLE` and `SET_PROTOCOL` texts follow the Human Interface Device (HID) class
+  definition 1.11. The report parser says why it skips byte 1.
+- The README states how to fuzz and how Rust 1.84 fails. It lists every Kani warning.
 
 ## BUGS
 

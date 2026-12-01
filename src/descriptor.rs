@@ -48,16 +48,19 @@ pub enum DescriptorError {
     /// The bytes are not the descriptor they were asked for: the wrong type, or a length field
     /// shorter than that type's fixed layout.
     NotThatDescriptor,
-    /// A descriptor inside a configuration has a length of zero or one, runs past the end of
-    /// what the device sent, or is an interface or endpoint descriptor too short for its layout.
-    /// `offset` is its byte offset, for the bench transcript.
+    /// A descriptor inside a configuration has a length of zero or one, runs past
+    /// `wTotalLength`, is an interface or endpoint descriptor too short for its layout, or is a
+    /// lone byte left before `wTotalLength` with no room for a type. A configuration header whose
+    /// own `bLength` runs past `wTotalLength` is malformed at offset 0. `offset` is the byte offset
+    /// of the bad descriptor, for the bench transcript.
     #[non_exhaustive]
     Malformed {
         /// Byte offset of the bad descriptor within the configuration.
         offset: u16,
     },
-    /// The configuration has no interface of class 3, subclass 1, protocol 1. The device is not a
-    /// keyboard, or is one that does not offer the boot protocol.
+    /// The configuration has no interface of class 3, subclass 1, protocol 1 at alternate setting
+    /// 0. The device is not a keyboard, is one that does not offer the boot protocol, or offers it
+    /// only at another alternate setting, which `SET_CONFIGURATION` does not select.
     NoBootKeyboard,
     /// A boot keyboard interface with no interrupt `IN` endpoint, which no conforming keyboard sends.
     #[non_exhaustive]
@@ -71,6 +74,18 @@ pub enum DescriptorError {
     PacketTooSmall {
         /// What the endpoint descriptor declared.
         maximum_packet_bytes: u16,
+    },
+    /// The buffer holds fewer bytes than the configuration's `wTotalLength`: the read was cut
+    /// short, or the buffer it was read into is too small. Read the configuration again with a
+    /// buffer of `total_length` bytes.
+    #[non_exhaustive]
+    Incomplete {
+        /// How many bytes the buffer holds.
+        received_bytes: u16,
+        /// (`total_length`, `wTotalLength` in USB 2.0 Table 9-10): the configuration's length in
+        /// bytes, as its header declares it.
+        #[doc(alias = "wTotalLength")]
+        total_length: u16,
     },
 }
 
@@ -98,6 +113,14 @@ impl core::fmt::Display for DescriptorError {
                 f,
                 "interrupt endpoint packets of {maximum_packet_bytes} bytes cannot hold an \
                  eight-byte boot report"
+            ),
+            Self::Incomplete {
+                received_bytes,
+                total_length,
+            } => write!(
+                f,
+                "configuration of {received_bytes} bytes is shorter than its total length of \
+                 {total_length} bytes"
             ),
         }
     }
@@ -147,9 +170,9 @@ pub struct DeviceDescriptor {
 }
 
 impl DeviceDescriptor {
-    /// Parse a device descriptor. [`DescriptorError::Truncated`] for fewer than
-    /// [`DEVICE_DESCRIPTOR_BYTES`] bytes, and [`DescriptorError::NotThatDescriptor`] for the wrong
-    /// type or a `bLength` shorter than the layout.
+    /// Parse a device descriptor, all [`DEVICE_DESCRIPTOR_BYTES`] of it. A host that first reads
+    /// only eight bytes, to learn the control endpoint's packet size, reads that with
+    /// [`control_packet_size_code`].
     ///
     /// # Errors
     ///
@@ -196,6 +219,49 @@ impl DeviceDescriptor {
     }
 }
 
+/// How many bytes of a device descriptor hold `bMaxPacketSize0`: it is byte 7, the last of the
+/// eight that every control endpoint can carry in its first packet.
+const CONTROL_PACKET_SIZE_CODE_BYTES: usize = 8;
+
+/// **The control endpoint's packet size code from the first eight bytes of a device descriptor**
+/// (`bMaxPacketSize0`, byte 7 of USB 2.0 Table 9-8). A host reads those eight bytes before it
+/// knows the control endpoint's packet size, because every speed allows a packet of at least 8, and
+/// [`DeviceDescriptor::parse`] refuses them because it needs all eighteen. This reads the one
+/// field, after the same checks: enough bytes, the device descriptor's type, and a `bLength` that
+/// claims the whole layout. [`control_maximum_packet_bytes`] turns the code into bytes.
+///
+/// # Errors
+///
+/// [`DescriptorError::Truncated`] when `bytes` holds fewer than eight bytes, and
+/// [`DescriptorError::NotThatDescriptor`] when `bDescriptorType` is not [`DEVICE`] or `bLength` is
+/// shorter than [`DEVICE_DESCRIPTOR_BYTES`].
+///
+/// # Examples
+///
+/// ```
+/// use universal_serial_bus::DescriptorError;
+/// use universal_serial_bus::descriptor::{Speed, control_maximum_packet_bytes};
+/// use universal_serial_bus::descriptor::control_packet_size_code;
+///
+/// fn main() -> Result<(), DescriptorError> {
+///     // The first eight bytes of a full-speed device's descriptor: a 64-byte control endpoint.
+///     let first = [18, 1, 0, 2, 0, 0, 0, 64];
+///     let code = control_packet_size_code(&first)?;
+///     assert_eq!(control_maximum_packet_bytes(code, Speed::Full), Some(64));
+///     assert_eq!(control_packet_size_code(&first[..7]), Err(DescriptorError::Truncated));
+///     Ok(())
+/// }
+/// ```
+pub fn control_packet_size_code(bytes: &[u8]) -> Result<u8, DescriptorError> {
+    if bytes.len() < CONTROL_PACKET_SIZE_CODE_BYTES {
+        return Err(DescriptorError::Truncated);
+    }
+    if (bytes[0] as usize) < DEVICE_DESCRIPTOR_BYTES || bytes[1] != DEVICE {
+        return Err(DescriptorError::NotThatDescriptor);
+    }
+    Ok(bytes[7])
+}
+
 /// **The speed a device runs at**, in the USB specification's terms. It is USB vocabulary and not
 /// a host controller's numbering: a host controller driver maps its own port speed onto it. A
 /// later release may name another speed, so a `match` on it ends in a wildcard arm.
@@ -213,8 +279,10 @@ pub enum Speed {
 }
 
 /// **The control endpoint's packet size in bytes**, from `control_packet_size_code`, the
-/// `bMaxPacketSize0` the device sent in the first eight bytes of its device descriptor. `None` for
-/// a code the specification does not allow at `speed`.
+/// `bMaxPacketSize0` the device sent at byte 7 of its device descriptor. A host that has read only
+/// the first eight bytes takes the code from [`control_packet_size_code`], and one that has read
+/// all eighteen from [`DeviceDescriptor::control_packet_size_code`]. `None` for a code the
+/// specification does not allow at `speed`.
 ///
 /// Below `SuperSpeed` the code is the size (USB 2.0 section 9.6.1), and section 5.5.3 fixes which
 /// sizes each speed allows: 8 at low speed, 8, 16, 32 or 64 at full speed, and 64 at high speed.
@@ -340,12 +408,14 @@ pub struct BootKeyboard {
 /// [`find_boot_keyboard`] is one such walk.
 ///
 /// The walk begins after the configuration header's own `bLength`, so a header longer than nine
-/// bytes skips what the device says it carries. It stops at the lesser of `wTotalLength` and the
-/// buffer's length, so a read cut short is a shorter walk rather than an overrun. Every descriptor
-/// it yields holds at least its own two bytes of length and type, and an interface or endpoint
-/// descriptor holds at least its fixed layout. A descriptor that breaks that (a length of 0 or 1,
-/// one that runs past `wTotalLength`, or an interface or endpoint too short for its layout) is
-/// yielded as [`DescriptorError::Malformed`] with its offset, and the walk ends there.
+/// bytes skips what the device says it carries. It covers exactly `wTotalLength` bytes: a buffer
+/// that holds fewer is refused before the walk begins, and bytes past `wTotalLength` are never
+/// read. Every descriptor it yields holds at least its own two bytes of length and type, and an
+/// interface or endpoint descriptor holds at least its fixed layout. A descriptor that breaks that
+/// (a length of 0 or 1, one that runs past `wTotalLength`, an interface or endpoint too short for
+/// its layout, or a lone byte before `wTotalLength`) is yielded as [`DescriptorError::Malformed`]
+/// with its offset, and the walk ends there. The walk ends quietly only when the last descriptor
+/// ends exactly at `wTotalLength`.
 #[derive(Debug, Clone)]
 pub struct Descriptors<'a> {
     configuration: &'a [u8],
@@ -358,14 +428,16 @@ pub struct Descriptors<'a> {
 
 impl<'a> Descriptors<'a> {
     /// Begin a walk over `configuration`, the configuration descriptor as the device sent it,
-    /// possibly cut short by the buffer it was read into.
+    /// all `wTotalLength` bytes of it.
     ///
     /// # Errors
     ///
     /// What [`ConfigurationHeader::parse`] refuses: [`DescriptorError::Truncated`] for fewer than
     /// [`CONFIGURATION_HEADER_BYTES`] bytes, and [`DescriptorError::NotThatDescriptor`] for bytes
-    /// that are not a configuration header. A descriptor beneath the header that is malformed is
-    /// not refused here; the walk yields [`DescriptorError::Malformed`] when it reaches it.
+    /// that are not a configuration header. Then [`DescriptorError::Incomplete`] when
+    /// `configuration` holds fewer bytes than its `wTotalLength`. A descriptor beneath the header
+    /// that is malformed is not refused here; the walk yields [`DescriptorError::Malformed`] when
+    /// it reaches it.
     ///
     /// # Examples
     ///
@@ -394,6 +466,13 @@ impl<'a> Descriptors<'a> {
     /// ```
     pub fn new(configuration: &'a [u8]) -> Result<Descriptors<'a>, DescriptorError> {
         let header = ConfigurationHeader::parse(configuration)?;
+        if configuration.len() < usize::from(header.total_length) {
+            return Err(DescriptorError::Incomplete {
+                // Shorter than a `u16` total, so it fits.
+                received_bytes: u16::try_from(configuration.len()).unwrap_or(u16::MAX),
+                total_length: header.total_length,
+            });
+        }
         Ok(Descriptors {
             configuration,
             header,
@@ -435,21 +514,22 @@ impl<'a> Iterator for Descriptors<'a> {
 
     fn next(&mut self) -> Option<Result<&'a [u8], DescriptorError>> {
         let configuration = self.configuration;
+        // `new` refused a buffer shorter than this, so every byte below `total` is in the buffer.
         let total = usize::from(self.header.total_length);
-        let end = configuration.len().min(total);
         let at = self.at;
-        if self.done || at + 2 > end {
+        if self.done || at == total {
             self.done = true;
             return None;
         }
+        if at > total {
+            // Only the header's own `bLength` can start the walk past the total.
+            return self.malformed(0);
+        }
+        // A length byte with no type byte after it is refused here too: its length is either
+        // below 2 or runs past the total.
         let len = usize::from(configuration[at]);
         if len < 2 || at + len > total {
             return self.malformed(at);
-        }
-        if at + len > configuration.len() {
-            // Well formed by the device's own total, and cut off by the buffer it was read into.
-            self.done = true;
-            return None;
         }
         // A descriptor of a type a walk reads by its layout, too short for that layout, is
         // refused: skipping it would leave the previous interface open, and the endpoint that
@@ -469,26 +549,26 @@ impl<'a> Iterator for Descriptors<'a> {
 
 impl core::iter::FusedIterator for Descriptors<'_> {}
 
-/// **Find the boot keyboard in a configuration**: the first interface (alternate setting 0) of
-/// class 3, subclass 1, protocol 1, and the first interrupt `IN` endpoint beneath it.
+/// **Find the boot keyboard in a configuration**: the first endpoint, in the order the device sent
+/// them, that is interrupt `IN`, numbered above 0, at least eight bytes wide, and beneath an
+/// interface of class 3, subclass 1, protocol 1 at alternate setting 0.
 ///
-/// The walk over `configuration`, possibly cut short, is [`Descriptors`]'. It answers at the first
-/// keyboard endpoint, so a later defect, common in cheap devices, is never read.
+/// A boot keyboard interface with no such endpoint, or only a narrower one, is passed over for a
+/// later boot keyboard interface that has one, and within one interface a narrow endpoint yields
+/// to a wide one after it. An interface at another alternate setting is not read, since
+/// `SET_CONFIGURATION` selects alternate setting 0. The walk is [`Descriptors`]'. It answers at
+/// the first keyboard endpoint, so a later defect, common in cheap devices, is never read.
 ///
 /// # Errors
 ///
-/// What [`Descriptors`] refuses: [`DescriptorError::Truncated`] or
-/// [`DescriptorError::NotThatDescriptor`] for the header, and [`DescriptorError::Malformed`] for a
-/// descriptor the walk reaches before a keyboard endpoint. Then, when the walk ends with no
-/// keyboard endpoint: [`DescriptorError::PacketTooSmall`] when a boot keyboard's interrupt `IN`
-/// endpoint was refused for its packet size, [`DescriptorError::NoInterruptIn`] when a boot
-/// keyboard interface had no interrupt `IN` endpoint, and [`DescriptorError::NoBootKeyboard`] when
-/// no interface was a boot keyboard.
+/// What [`Descriptors`] refuses (`Truncated`, `NotThatDescriptor`, `Incomplete`, or `Malformed`
+/// before a keyboard endpoint). With none found: [`DescriptorError::PacketTooSmall`] if one was
+/// too narrow, else [`DescriptorError::NoInterruptIn`] if a boot keyboard interface had no
+/// interrupt `IN` endpoint, else [`DescriptorError::NoBootKeyboard`].
 ///
 /// # Examples
 ///
 /// A boot keyboard's configuration as QEMU's `usb-kbd` reports it, trimmed to what matters:
-///
 /// ```
 /// use universal_serial_bus::DescriptorError;
 /// use universal_serial_bus::descriptor::find_boot_keyboard;
@@ -607,6 +687,13 @@ mod tests {
                     maximum_packet_bytes: 4,
                 },
                 "interrupt endpoint packets of 4 bytes cannot hold an eight-byte boot report",
+            ),
+            (
+                DescriptorError::Incomplete {
+                    received_bytes: 20,
+                    total_length: 34,
+                },
+                "configuration of 20 bytes is shorter than its total length of 34 bytes",
             ),
         ];
         for (refusal, message) in cases {
@@ -742,21 +829,67 @@ mod tests {
         assert!(find_boot_keyboard(&configuration).is_ok());
     }
 
-    /// `wTotalLength` larger than what was read is a truncated read, which is a shorter walk.
+    /// A buffer that holds less than `wTotalLength` is refused before the walk, at every length
+    /// from the header to one byte short, and not read as a shorter configuration.
     #[test]
-    fn a_truncated_read_is_a_shorter_walk_not_an_overrun() {
+    fn a_read_cut_short_is_refused_as_incomplete() {
+        for len in CONFIGURATION_HEADER_BYTES..QEMU_USB_KEYBOARD.len() {
+            assert_eq!(
+                find_boot_keyboard(&QEMU_USB_KEYBOARD[..len]),
+                Err(DescriptorError::Incomplete {
+                    received_bytes: len as u16,
+                    total_length: 34,
+                })
+            );
+        }
         let mut configuration = QEMU_USB_KEYBOARD;
         configuration[2] = 0xff;
         configuration[3] = 0xff;
-        assert!(find_boot_keyboard(&configuration).is_ok());
         assert_eq!(
-            find_boot_keyboard(&configuration[..20]),
-            Err(DescriptorError::NoInterruptIn { interface: 0 })
+            Descriptors::new(&configuration).err(),
+            Some(DescriptorError::Incomplete {
+                received_bytes: 34,
+                total_length: 0xffff,
+            })
         );
         assert_eq!(
             find_boot_keyboard(&configuration[..4]),
             Err(DescriptorError::Truncated)
         );
+    }
+
+    /// Bytes past `wTotalLength` are not read: a buffer larger than the configuration walks only
+    /// the configuration.
+    #[test]
+    fn bytes_past_the_total_length_are_not_read() {
+        let mut configuration = [0u8; 40];
+        configuration[..34].copy_from_slice(&QEMU_USB_KEYBOARD);
+        configuration[34] = 0; // a zero length, which the walk would refuse if it read it
+        assert_eq!(Descriptors::new(&configuration).unwrap().count(), 3);
+    }
+
+    /// One byte left before `wTotalLength`, too few for a length and a type, is refused with its
+    /// offset rather than dropped; so is a header whose own `bLength` runs past the total.
+    #[test]
+    fn a_lone_trailing_byte_or_an_overlong_header_is_malformed() {
+        let mut configuration = [0u8; 35];
+        configuration[..34].copy_from_slice(&QEMU_USB_KEYBOARD);
+        configuration[2] = 35;
+        let mut walk = Descriptors::new(&configuration).unwrap();
+        assert_eq!(walk.by_ref().take(3).filter(Result::is_ok).count(), 3);
+        assert_eq!(
+            walk.next(),
+            Some(Err(DescriptorError::Malformed { offset: 34 }))
+        );
+        assert_eq!(walk.next(), None);
+
+        let header = [12, 2, 9, 0, 0, 1, 0, 0x80, 50, 0, 0, 0];
+        let mut walk = Descriptors::new(&header).unwrap();
+        assert_eq!(
+            walk.next(),
+            Some(Err(DescriptorError::Malformed { offset: 0 }))
+        );
+        assert_eq!(walk.next(), None);
     }
 
     #[test]
@@ -853,7 +986,7 @@ mod tests {
     #[test]
     fn a_short_interface_or_endpoint_is_malformed_and_two_bytes_is_enough() {
         let configuration = [
-            9, 2, 35, 0, 1, 1, 0, 0xa0, 50, //
+            9, 2, 27, 0, 1, 1, 0, 0xa0, 50, //
             2, 0xff, // a vendor descriptor of length and type alone
             9, 4, 0, 0, 1, 3, 1, 1, 0, // the boot keyboard
             7, 5, 0x82, 3, 8, 0, 10, //
@@ -862,7 +995,7 @@ mod tests {
         assert_eq!((k.interface, k.endpoint), (0, 0x82));
 
         let short_interface = [
-            9, 2, 39, 0, 2, 1, 0, 0xa0, 50, //
+            9, 2, 29, 0, 2, 1, 0, 0xa0, 50, //
             9, 4, 0, 0, 0, 3, 1, 1, 0, // boot keyboard with no endpoint
             4, 4, 1, 0, // an interface cut short
             7, 5, 0x82, 3, 8, 0, 10, //
@@ -872,7 +1005,7 @@ mod tests {
             Err(DescriptorError::Malformed { offset: 18 })
         );
         let short_endpoint = [
-            9, 2, 29, 0, 1, 1, 0, 0xa0, 50, //
+            9, 2, 22, 0, 1, 1, 0, 0xa0, 50, //
             9, 4, 0, 0, 1, 3, 1, 1, 0, //
             4, 5, 0x81, 3, // an endpoint cut short
         ];
@@ -887,7 +1020,7 @@ mod tests {
     #[test]
     fn a_boot_interface_without_an_endpoint_is_refused_by_number() {
         let configuration = [
-            9, 2, 41, 0, 2, 1, 0, 0xa0, 50, //
+            9, 2, 34, 0, 2, 1, 0, 0xa0, 50, //
             9, 4, 0, 0, 0, 3, 1, 1, 0, // interface 0: boot keyboard, zero endpoints
             9, 4, 1, 0, 1, 3, 0, 0, 0, // interface 1: HID, not boot
             7, 5, 0x82, 3, 8, 0, 10, //
@@ -915,7 +1048,7 @@ mod tests {
         );
     }
 
-    /// A refusal names the offset and ends the walk, and a read cut short ends it quietly.
+    /// A refusal names the offset and ends the walk.
     #[test]
     fn a_malformed_descriptor_ends_the_walk_with_its_offset() {
         let mut configuration = QEMU_USB_KEYBOARD;
@@ -927,8 +1060,6 @@ mod tests {
             Some(Err(DescriptorError::Malformed { offset: 18 }))
         );
         assert_eq!(walk.next(), None);
-        let cut = Descriptors::new(&QEMU_USB_KEYBOARD[..30]).unwrap();
-        assert_eq!(cut.count(), 2);
     }
 
     /// A two-byte descriptor that ends exactly at `wTotalLength` is still yielded, and a
@@ -981,6 +1112,91 @@ mod tests {
         assert_eq!(control_maximum_packet_bytes(9, Speed::Full), None);
         assert_eq!(control_maximum_packet_bytes(0, Speed::Full), None);
         assert_eq!(control_maximum_packet_bytes(64, Speed::Super), None);
+    }
+
+    /// A boot keyboard interface whose only interrupt `IN` endpoint is too narrow, or which has
+    /// none, is passed over for a later boot keyboard interface that has a wide one.
+    #[test]
+    fn a_boot_interface_without_a_usable_endpoint_falls_through_to_the_next() {
+        let narrow_first = [
+            9, 2, 41, 0, 2, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0: boot keyboard
+            7, 5, 0x81, 3, 4, 0, 10, // four bytes, too narrow for a report
+            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        let k = find_boot_keyboard(&narrow_first).unwrap();
+        assert_eq!((k.interface, k.endpoint), (1, 0x82));
+
+        let none_first = [
+            9, 2, 34, 0, 2, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 0, 3, 1, 1, 0, // interface 0: boot keyboard, no endpoint
+            9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1: boot keyboard
+            7, 5, 0x82, 3, 8, 0, 10, //
+        ];
+        let k = find_boot_keyboard(&none_first).unwrap();
+        assert_eq!((k.interface, k.endpoint), (1, 0x82));
+    }
+
+    /// Within one interface, a narrow interrupt `IN` endpoint before a wide one yields to the wide
+    /// one: the answer is the first endpoint that can carry a report, not the first endpoint.
+    #[test]
+    fn a_narrow_endpoint_yields_to_a_wide_one_in_the_same_interface() {
+        let configuration = [
+            9, 2, 32, 0, 1, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 2, 3, 1, 1, 0, //
+            7, 5, 0x81, 3, 4, 0, 10, // four bytes
+            7, 5, 0x82, 3, 8, 0, 10, // eight bytes
+        ];
+        let k = find_boot_keyboard(&configuration).unwrap();
+        assert_eq!(
+            (k.interface, k.endpoint, k.maximum_packet_bytes),
+            (0, 0x82, 8)
+        );
+    }
+
+    /// A boot keyboard offered only at alternate setting 1 is not found: `SET_CONFIGURATION`
+    /// selects alternate setting 0, and there the interface is something else.
+    #[test]
+    fn a_keyboard_only_at_another_alternate_setting_is_not_found() {
+        let configuration = [
+            9, 2, 41, 0, 1, 1, 0, 0xa0, 50, //
+            9, 4, 0, 0, 1, 3, 0, 0, 0, // interface 0, alternate setting 0: HID, not boot
+            7, 5, 0x81, 3, 8, 0, 10, //
+            9, 4, 0, 1, 1, 3, 1, 1, 0, // interface 0, alternate setting 1: boot keyboard
+            7, 5, 0x81, 3, 8, 0, 10, //
+        ];
+        assert_eq!(
+            find_boot_keyboard(&configuration),
+            Err(DescriptorError::NoBootKeyboard)
+        );
+    }
+
+    /// The first eight bytes of a device descriptor carry the control packet size code, read
+    /// with the same checks as the whole descriptor.
+    #[test]
+    fn the_control_packet_size_code_is_read_from_eight_bytes() {
+        let d = [
+            18, 1, 0x00, 0x02, 0, 0, 0, 8, 0x27, 0x06, 0x01, 0x00, 0, 0, 1, 4, 11, 1,
+        ];
+        assert_eq!(control_packet_size_code(&d[..8]), Ok(8));
+        assert_eq!(control_packet_size_code(&d), Ok(8));
+        assert_eq!(
+            control_packet_size_code(&d[..7]),
+            Err(DescriptorError::Truncated)
+        );
+        let mut wrong = d;
+        wrong[1] = CONFIGURATION;
+        assert_eq!(
+            control_packet_size_code(&wrong[..8]),
+            Err(DescriptorError::NotThatDescriptor)
+        );
+        let mut short = d;
+        short[0] = 17;
+        assert_eq!(
+            control_packet_size_code(&short[..8]),
+            Err(DescriptorError::NotThatDescriptor)
+        );
     }
 
     /// A keyboard whose endpoint cannot carry one report in a packet is refused by name.
