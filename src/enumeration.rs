@@ -1572,7 +1572,9 @@ mod tests {
             .and_then(|powered| powered.transition(DeviceEvent::Reset))
             .unwrap();
         let mut enumeration = plan(Speed::Full);
-        let enumerated = loop {
+        let mut enumerated = None;
+        // Nine steps at most, as in `run`: a plan that stood still would otherwise loop for ever.
+        for _ in 0..9 {
             let transfer = enumeration.next_transfer();
             assert_eq!(state.bus_address(), Some(transfer.bus_address));
             let step = enumeration.step();
@@ -1587,9 +1589,13 @@ mod tests {
             }
             match progress {
                 Progress::Continue(next) => enumeration = next,
-                Progress::Enumerated(enumerated) => break enumerated,
+                Progress::Enumerated(device) => {
+                    enumerated = Some(device);
+                    break;
+                }
             }
-        };
+        }
+        let enumerated = enumerated.expect("a plan ends within nine steps");
         let bus_address = BusAddress::new(enumerated.bus_address).unwrap();
         assert_eq!(state, DeviceState::Addressed { bus_address });
         let configured = state
