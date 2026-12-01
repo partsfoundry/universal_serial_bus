@@ -753,7 +753,8 @@ mod tests {
 
     /// A modifier reported both in byte 0 and as its usage in a key slot is one key: one press,
     /// in the modifier position, and one release. Moving it from one form to the other changes
-    /// nothing, and a modifier reported only in a slot is still a modifier.
+    /// nothing, and a modifier reported only in a slot is still a modifier. The usage after the
+    /// last modifier, 0xe8, is an ordinary key.
     #[test]
     fn a_modifier_in_a_key_slot_is_the_same_modifier() {
         let both = report(0x02, &[0xe1, 0x04]); // left shift as a bit and as a usage, then a
@@ -769,6 +770,10 @@ mod tests {
         assert_eq!(
             usages(&BootReport::RELEASED, &report(0, &[0xe7])),
             [(0xe7, true)]
+        );
+        assert_eq!(
+            usages(&BootReport::RELEASED, &report(0, &[0xe8])),
+            [(0xe8, true)]
         );
     }
 

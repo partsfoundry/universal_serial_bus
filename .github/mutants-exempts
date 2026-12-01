@@ -2,3 +2,4 @@
 #   src/lib.rs:4 # swapping the operand order is the same arithmetic
 # A line without a reason is refused, and a line naming a survivor that no longer exists is
 # refused too, so this list can only shrink by a diff that says why.
+src/descriptor.rs:524 # the walk has already returned when the position equals the total, so > and >= agree

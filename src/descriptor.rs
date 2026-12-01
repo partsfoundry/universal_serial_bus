@@ -525,10 +525,8 @@ impl<'a> Iterator for Descriptors<'a> {
             // Only the header's own `bLength` can start the walk past the total.
             return self.malformed(0);
         }
-        if at + 2 > total {
-            // One byte before the total: a descriptor with a length and no type.
-            return self.malformed(at);
-        }
+        // A length byte with no type byte after it is refused here too: its length is either
+        // below 2 or runs past the total.
         let len = usize::from(configuration[at]);
         if len < 2 || at + len > total {
             return self.malformed(at);
