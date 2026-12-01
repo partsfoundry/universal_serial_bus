@@ -1,0 +1,18 @@
+Falsifies `universal_serial_bus_host::verification::the_hub_match_is_total_and_accepts_only_an_interrupt_in`.
+
+The defect: the endpoint filter stops checking the direction, so an interrupt OUT endpoint is
+returned as the hub's status change endpoint.
+
+Expected to fail: the harness's `assert!(hub.endpoint & 0x80 != 0, "an IN endpoint")`.
+
+diff --git a/src/hub.rs b/src/hub.rs
+--- a/src/hub.rs
++++ b/src/hub.rs
+@@ -295,7 +295,6 @@
+                 ..
+             } if is_hub(&interface)
+                 && endpoint.transfer_type() == TransferType::Interrupt
+-                && endpoint.direction() == Direction::DeviceToHost
+                 && endpoint.number() != 0
+                 && endpoint.maximum_packet_bytes != 0 =>
+             {

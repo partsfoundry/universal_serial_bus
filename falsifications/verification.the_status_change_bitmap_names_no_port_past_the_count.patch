@@ -1,0 +1,19 @@
+Falsifies `universal_serial_bus_host::verification::the_status_change_bitmap_names_no_port_past_the_count`.
+
+The defect: the mask of bits allowed in the bitmap's last byte is one bit too wide, so the bit just
+past the last port is read as a port the hub does not have.
+
+Expected to fail: the harness's `assert!(number <= ports, "never a port past the count")`.
+
+diff --git a/src/hub.rs b/src/hub.rs
+--- a/src/hub.rs
++++ b/src/hub.rs
+@@ -630,7 +630,7 @@
+             });
+         };
+         let last = bitmap[bytes - 1];
+-        let past = last & !((2u16 << (self.ports % 8)) - 1) as u8;
++        let past = last & !((4u16 << (self.ports % 8)) - 1) as u8;
+         if past != 0 {
+             return Err(HubError::PortPastCount {
+                 port: ((bytes - 1) * 8) as u8 + past.trailing_zeros() as u8,

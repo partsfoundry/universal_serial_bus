@@ -1,8 +1,9 @@
 //! Fuzz the descriptor parsers with whatever a device chose to send.
 //!
 //! The input is one byte string, handed to the device descriptor parser, the control packet size
-//! reader, the configuration header, interface and endpoint parsers, the typed configuration walk
-//! and the match to a boot keyboard. A walk refuses a string shorter than its `wTotalLength`, so
+//! reader, the configuration header, interface and endpoint parsers, the typed configuration walk,
+//! the match to a boot keyboard and the match to a hub, and to the hub descriptor and status
+//! parsers and the status change bitmap reader. A walk refuses a string shorter than its `wTotalLength`, so
 //! each is run a second time with that field set to the string's length, which reaches the walk on
 //! every input. The crate's Kani harnesses prove the walk and the match total up to 25 bytes in any
 //! shape and 41 bytes in one fixed shape; this reaches the longer, composite configurations a real
@@ -17,6 +18,9 @@ use universal_serial_bus_host::descriptor::{
     InterfaceDescriptor, Speed, WalkedDescriptor, control_maximum_packet_bytes,
     control_packet_size_code,
 };
+use universal_serial_bus_host::hub::{
+    HubDescriptor, HubStatus, PortStatus, StatusChange, find_hub,
+};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(device) = DeviceDescriptor::parse(data) {
@@ -30,6 +34,9 @@ fuzz_target!(|data: &[u8]| {
     let _ = ConfigurationHeader::parse(data);
     let _ = InterfaceDescriptor::parse(data);
     let _ = EndpointDescriptor::parse(data);
+    let _ = PortStatus::parse(data);
+    let _ = HubStatus::parse(data);
+    hub(data);
 
     walk(data);
     if data.len() >= 4 {
@@ -65,5 +72,32 @@ fn walk(configuration: &[u8]) {
         assert!(keyboard.endpoint & 0x80 != 0);
         assert!(keyboard.endpoint & 0x0f != 0);
         assert!(keyboard.maximum_packet_bytes >= 8);
+    }
+    if let Ok(hub) = find_hub(configuration) {
+        assert!(hub.endpoint & 0x80 != 0);
+        assert!(hub.endpoint & 0x0f != 0);
+        assert!(hub.maximum_packet_bytes >= 1);
+    }
+}
+
+/// A hub descriptor read from the front of the input, and the rest of the input read as its status
+/// change bitmap: no port named past the count, and the ports in ascending order.
+fn hub(data: &[u8]) {
+    let Ok(hub) = HubDescriptor::parse(data) else {
+        return;
+    };
+    let bitmap = data.get(usize::from(data[0])..).unwrap_or_default();
+    let Ok(changes) = hub.status_changes(bitmap) else {
+        return;
+    };
+    let mut last = None;
+    for change in changes {
+        let number = match change {
+            StatusChange::Hub => 0,
+            StatusChange::Port(port) => port.get(),
+        };
+        assert!(number <= hub.ports);
+        assert!(last < Some(number));
+        last = Some(number);
     }
 }
