@@ -15,6 +15,10 @@ sentence beside it.
 - The configuration the plan reads is what each class module's match reads, unchanged, and a
   hub's port status names the speed at which the plan begins for a device behind that hub. Tests
   enumerate a device of each class, a device behind a hub, and a device tracked in `device_state`.
+- `Enumeration::bus_address_assigned` takes the address a host controller chose when it sends
+  `SET_ADDRESS` itself, as an Extensible Host Controller Interface's Address Device command does.
+  The plan goes on at that address, and Kani proves the report is taken only in place of
+  `SET_ADDRESS`.
 - `SetupPacket::set_bus_address`, `SetupPacket::get_string_descriptor`, `SET_BUS_ADDRESS`,
   `STRING` and `StringDescriptor` support it. Each `DeviceDescriptor` field names its byte offset, and Kani
   proves the parser reads each field from that byte.

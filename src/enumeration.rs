@@ -9,8 +9,8 @@
 //! 1. Read the first eight bytes of the device descriptor at address 0. Every control endpoint
 //!    carries eight bytes in its first packet, and byte 7 is `bMaxPacketSize0`, the control
 //!    endpoint's real packet size.
-//! 2. `SET_ADDRESS`, still at address 0. The device answers at its new address from the next
-//!    request on.
+//! 2. `SET_ADDRESS`, still at address 0, or the host controller's own address step
+//!    ([`Enumeration::bus_address_assigned`]). The device answers at its new address from then on.
 //! 3. At the new address, read the whole device descriptor, then the configuration descriptor's
 //!    nine-byte header, which says how long the configuration is, then the whole configuration
 //!    at that length. If the caller asked for them, read the language list (string descriptor 0)
@@ -77,7 +77,8 @@ pub enum EnumerationStep {
     /// `GET_DESCRIPTOR` of the device descriptor's first eight bytes, at address 0, for
     /// `bMaxPacketSize0` (USB 2.0 section 9.4.3, Table 9-8).
     ReadControlPacketSize,
-    /// `SET_ADDRESS` to the plan's address, at address 0 (USB 2.0 section 9.4.6).
+    /// `SET_ADDRESS` to the plan's address, at address 0 (USB 2.0 section 9.4.6), or a host
+    /// controller's own address step ([`Enumeration::bus_address_assigned`]).
     SetBusAddress,
     /// `GET_DESCRIPTOR` of the whole device descriptor, at the new address.
     ReadDeviceDescriptor,
@@ -234,14 +235,16 @@ pub struct ControlTransfer {
 /// [`DeviceEvent::PowerOn`](crate::device_state::DeviceEvent::PowerOn) and
 /// [`DeviceEvent::Reset`](crate::device_state::DeviceEvent::Reset). It applies
 /// [`DeviceEvent::SetAddress`](crate::device_state::DeviceEvent::SetAddress) with `bus_address`
-/// once the device acknowledges [`EnumerationStep::SetBusAddress`], which leaves it in the address
-/// state this value stands in, and
+/// once the device acknowledges [`EnumerationStep::SetBusAddress`], or once the host controller
+/// reports its own address step done, which leaves it in the address state this value stands in,
+/// and
 /// [`DeviceEvent::SetConfiguration`](crate::device_state::DeviceEvent::SetConfiguration) with
 /// `configuration.value` once the device acknowledges the request that configures it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EnumeratedDevice {
-    /// The address the device answers at.
+    /// The address the device answers at: the plan's, or the one the host controller reported to
+    /// [`Enumeration::bus_address_assigned`].
     pub bus_address: u8,
     /// The control endpoint's packet size in bytes.
     pub control_maximum_packet_bytes: u16,
@@ -388,10 +391,8 @@ impl Enumeration {
     /// to.
     ///
     /// The caller chooses the address, one no other device on the bus holds. A host controller
-    /// that chooses addresses itself, as an Extensible Host Controller Interface does with its
-    /// Address Device command, sends that command at [`EnumerationStep::SetBusAddress`] in place of
-    /// the setup packet, routes every transfer by its own device slot, and passes any address
-    /// here.
+    /// that chooses addresses itself passes any address here and reports the one it chose with
+    /// [`Enumeration::bus_address_assigned`].
     ///
     /// # Errors
     ///
@@ -442,6 +443,52 @@ impl Enumeration {
             read_strings: true,
             ..self
         }
+    }
+
+    /// **The address step carried out by the host controller.** An Extensible Host Controller
+    /// Interface sends `SET_ADDRESS` itself, as part of its Address Device command, with an
+    /// address it chose. At [`EnumerationStep::SetBusAddress`] the caller sends that command in
+    /// place of the step's transfer, and passes the address the controller reports here in place
+    /// of [`Enumeration::consume`]. The plan goes on to read the device descriptor at
+    /// `bus_address`, and the device it ends in carries that address.
+    ///
+    /// # Errors
+    ///
+    /// `None` when the pending step is not [`EnumerationStep::SetBusAddress`], or when
+    /// `bus_address` is [`DEFAULT_BUS_ADDRESS`] or above [`MAXIMUM_BUS_ADDRESS`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::descriptor::Speed;
+    /// use universal_serial_bus_host::enumeration::{Enumeration, EnumerationStep, Progress};
+    ///
+    /// // The address given here is replaced by the one the controller reports.
+    /// let enumeration = Enumeration::new(Speed::High, 1).expect("1 is an address");
+    /// assert_eq!(enumeration.bus_address_assigned(4), None);
+    /// let Ok(Progress::Continue(addressing)) = enumeration.consume(&[18, 1, 0, 2, 0, 0, 0, 64])
+    /// else {
+    ///     panic!("eight bytes of a high-speed device descriptor");
+    /// };
+    /// assert_eq!(addressing.step(), EnumerationStep::SetBusAddress);
+    /// assert_eq!(addressing.bus_address_assigned(0), None);
+    /// let addressed = addressing.bus_address_assigned(4).expect("4 is an address");
+    /// assert_eq!(addressed.step(), EnumerationStep::ReadDeviceDescriptor);
+    /// assert_eq!(addressed.next_transfer().bus_address, 4);
+    /// ```
+    #[doc(alias = "Address Device")]
+    pub const fn bus_address_assigned(self, bus_address: u8) -> Option<Enumeration> {
+        if !matches!(self.stage, Stage::SetBusAddress)
+            || bus_address == DEFAULT_BUS_ADDRESS
+            || bus_address > MAXIMUM_BUS_ADDRESS
+        {
+            return None;
+        }
+        Some(Enumeration {
+            stage: Stage::ReadDeviceDescriptor,
+            bus_address,
+            ..self
+        })
     }
 
     /// The step pending.
@@ -1605,5 +1652,70 @@ mod tests {
             .unwrap();
         assert!(matches!(configured, DeviceState::Configured { .. }));
         assert_eq!(configured.bus_address(), Some(5));
+    }
+
+    /// **A host controller that carries out the address step itself**, as an Extensible Host
+    /// Controller Interface does with its Address Device command, puts no `SET_ADDRESS` on the
+    /// wire from the plan. It reports the address it chose, and every later transfer goes there,
+    /// the device tracked in `device_state` takes that address, and the device the plan ends in
+    /// carries it. The report is refused at every other step and for an address `SET_ADDRESS`
+    /// could not carry.
+    #[test]
+    fn a_host_controller_may_carry_out_the_bus_address_step_itself() {
+        // The controller's choice, unlike the 5 the plan was begun with.
+        const CHOSEN: u8 = 9;
+        let device = qemu_keyboard();
+        let mut state = DeviceState::Attached
+            .transition(DeviceEvent::PowerOn)
+            .and_then(|powered| powered.transition(DeviceEvent::Reset))
+            .unwrap();
+        let mut answering_at = DEFAULT_BUS_ADDRESS;
+        let mut wire = Vec::new();
+        let mut enumeration = plan(Speed::Full);
+        let mut enumerated = None;
+        for _ in 0..9 {
+            if enumeration.step() == EnumerationStep::SetBusAddress {
+                for refused in [DEFAULT_BUS_ADDRESS, MAXIMUM_BUS_ADDRESS + 1, u8::MAX] {
+                    assert_eq!(enumeration.bus_address_assigned(refused), None);
+                }
+                // Address Device: the controller sends `SET_ADDRESS` with its own choice.
+                answering_at = CHOSEN;
+                state = state
+                    .transition(DeviceEvent::SetAddress {
+                        bus_address: CHOSEN,
+                    })
+                    .unwrap();
+                enumeration = enumeration.bus_address_assigned(CHOSEN).unwrap();
+                continue;
+            }
+            assert_eq!(enumeration.bus_address_assigned(CHOSEN), None);
+            let transfer = enumeration.next_transfer();
+            assert_eq!(transfer.bus_address, answering_at);
+            assert_eq!(state.bus_address(), Some(transfer.bus_address));
+            wire.push((transfer.bus_address, transfer.setup_packet.request));
+            match enumeration
+                .consume(device.answer(&transfer.setup_packet))
+                .unwrap()
+            {
+                Progress::Continue(next) => enumeration = next,
+                Progress::Enumerated(device) => {
+                    enumerated = Some(device);
+                    break;
+                }
+            }
+        }
+        let enumerated = enumerated.expect("a plan ends within nine steps");
+        assert_eq!(enumerated.bus_address, CHOSEN);
+        assert_eq!(
+            wire,
+            [(0, 6), (CHOSEN, 6), (CHOSEN, 6), (CHOSEN, 6)],
+            "only descriptor reads go on the wire, none of them SET_ADDRESS"
+        );
+        let configured = state
+            .transition(DeviceEvent::SetConfiguration {
+                value: enumerated.configuration.value,
+            })
+            .unwrap();
+        assert_eq!(configured.bus_address(), Some(CHOSEN));
     }
 }
