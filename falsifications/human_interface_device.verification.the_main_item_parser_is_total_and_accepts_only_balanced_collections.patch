@@ -1,0 +1,22 @@
+Falsifies `universal_serial_bus_host::human_interface_device::verification::the_main_item_parser_is_total_and_accepts_only_balanced_collections`.
+
+The defect: the parser no longer checks for an open collection at the end of the descriptor, and
+accepts a descriptor that opens a collection and never closes it.
+
+Expected to fail: the harness's `"the end is accepted only with every collection closed"`
+assertion. Kani 0.68.0 describes it with its placeholder for a message it cannot format, at the
+line of that assertion.
+
+diff --git a/src/human_interface_device.rs b/src/human_interface_device.rs
+index 1510468..8a01bff 100644
+--- a/src/human_interface_device.rs
++++ b/src/human_interface_device.rs
+@@ -1041,7 +1041,7 @@
+                 Some(Ok(item)) => item,
+                 Some(Err(refusal)) => return Some(Err(refusal)),
+                 None => {
+-                    return (self.collection_depth != 0)
++                    return false
+                         .then_some(Err(ReportDescriptorError::UnclosedCollection));
+                 }
+             };

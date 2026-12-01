@@ -2,14 +2,15 @@
 //!
 //! The input is one byte string, handed to the device descriptor parser, the control packet size
 //! reader, the configuration header, interface and endpoint parsers, the typed configuration walk,
-//! the matches to a boot keyboard, a boot mouse, a hub and a mass storage interface, and to the hub
-//! descriptor and status parsers and the status change bitmap reader. A walk refuses a string
-//! shorter than its `wTotalLength`, so each is run a second time with that field set to the
-//! string's length, which reaches the walk on every input. The crate's Kani harnesses prove the
-//! walk and the interrupt matches total up to 25 bytes in any shape, the mass storage match up to
-//! 32, and the walk and the keyboard match up to 41 bytes in one fixed shape; this reaches the
-//! longer, composite configurations a real device sends, with lengths and types that disagree with
-//! each other (fuzz/README.md).
+//! the matches to a boot keyboard, a boot mouse, a hub, a mass storage interface and any human
+//! interface device, and to the hub descriptor and status parsers and the status change bitmap
+//! reader. A walk refuses a string shorter than its `wTotalLength`, so each is run a second time
+//! with that field set to the string's length, which reaches the walk on every input. The crate's
+//! Kani harnesses prove the walk and the interrupt matches total up to 25 bytes in any shape, the
+//! mass storage match up to 32, the human interface device match in one 34-byte shape, and the
+//! walk and the keyboard match up to 41 bytes in one fixed shape; this reaches the longer,
+//! composite configurations a real device sends, with lengths and types that disagree with each
+//! other (fuzz/README.md).
 
 #![no_main]
 
@@ -24,6 +25,7 @@ use universal_serial_bus_host::descriptor::{
 use universal_serial_bus_host::hub::{
     HubDescriptor, HubStatus, PortStatus, StatusChange, find_hub,
 };
+use universal_serial_bus_host::human_interface_device::find_human_interface_device;
 use universal_serial_bus_host::mass_storage::find_mass_storage;
 
 fuzz_target!(|data: &[u8]| {
@@ -91,6 +93,10 @@ fn walk(configuration: &[u8]) {
         assert!(hub.endpoint & 0x80 != 0);
         assert!(hub.endpoint & 0x0f != 0);
         assert!(hub.maximum_packet_bytes >= 1);
+    }
+    if let Ok(device) = find_human_interface_device(configuration) {
+        assert!(device.endpoint & 0x80 != 0 && device.endpoint & 0x0f != 0);
+        assert!(device.maximum_packet_bytes != 0 && device.report_descriptor_bytes != 0);
     }
 }
 
