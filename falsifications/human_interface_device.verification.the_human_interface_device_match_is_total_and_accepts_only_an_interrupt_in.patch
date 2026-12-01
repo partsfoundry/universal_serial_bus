@@ -1,0 +1,20 @@
+Falsifies `universal_serial_bus_host::human_interface_device::verification::the_human_interface_device_match_is_total_and_accepts_only_an_interrupt_in`.
+
+The defect: the endpoint check drops the direction test and accepts an interrupt `OUT` endpoint
+as the one the reports arrive on, an endpoint the host can never read a report from.
+
+Expected to fail: the harness's `"an IN endpoint"` assertion. Kani 0.68.0 describes it with its
+placeholder for a message it cannot format, at the line of that assertion.
+
+diff --git a/src/human_interface_device.rs b/src/human_interface_device.rs
+index 1510468..927863b 100644
+--- a/src/human_interface_device.rs
++++ b/src/human_interface_device.rs
+@@ -239,7 +239,6 @@
+ /// numbered above 0, with packets of at least a byte.
+ fn is_report_endpoint(endpoint: &EndpointDescriptor) -> bool {
+     endpoint.transfer_type() == TransferType::Interrupt
+-        && endpoint.direction() == Direction::DeviceToHost
+         && endpoint.number() != 0
+         && endpoint.maximum_packet_bytes != 0
+ }

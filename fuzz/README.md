@@ -37,3 +37,12 @@ The report target feeds two eight-byte reports to the parser and, for each pair 
 `changes` to at most twenty events and to none for a report set against itself. The harnesses prove
 the bound and the order for every pair, so this target checks that the parser's acceptance and the
 difference agree.
+
+## `universal_serial_bus_host_report_descriptor`
+
+A human interface device's report descriptor is a byte string the device chose, and the host
+parses it before it reads a single report. The target hands one string to the item reader and to
+the main item parser. It holds that the items tile the string, each starting where the last
+ended, and that a parse without a refusal closes every collection it opens and keeps within its
+bounds on nesting and usages. The Kani harnesses prove the same up to 8 bytes; a real descriptor
+is 50 bytes to a few kilobytes long, which is what the fuzzer adds.

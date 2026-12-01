@@ -12,6 +12,9 @@ pub mod descriptor;
 pub mod device_state;
 #[doc(alias = "usb")]
 pub mod hub;
+#[doc(alias = "hid")]
+pub mod human_interface_device;
+#[doc(alias = "usb")]
 pub mod mass_storage;
 #[doc(alias = "usb")]
 pub mod request;

@@ -49,6 +49,12 @@ sentence beside it.
   around each command, and `check_status` refuses a status that section 6.3 calls not valid or
   not meaningful, as a `CommandStatusError`. Its tests read QEMU's `usb-storage` configurations and
   bulk traffic, captured from a Linux guest.
+- The `human_interface_device` class module: `find_human_interface_device` matches any interface
+  of class 3 with its report descriptor's length and its interrupt `IN` endpoint, and refuses with
+  `HumanInterfaceDeviceError`, which wraps `DescriptorError`. `get_report_descriptor` builds the
+  request for the report descriptor, `items` reads it one item at a time, and `main_items` parses
+  it into `ReportField` values and collections, refusing with `ReportDescriptorError`. Three Kani
+  harnesses prove them, and a third fuzz target reaches report descriptors of any length.
 - The descriptor parsers' error is `DescriptorError`, a name that ends in `Error`, and a
   malformed descriptor's position is its field `offset`.
 - The walk reads exactly `wTotalLength` bytes. It refuses a shorter buffer as the new

@@ -1,0 +1,21 @@
+Falsifies `universal_serial_bus_host::human_interface_device::verification::the_item_reader_is_total_and_tiles_the_descriptor`.
+
+The defect: the item reader takes size code 3 as three bytes of data, where HID 1.11 section
+6.2.2.2 says four, so every item after a four-byte item starts in the wrong place.
+
+Expected to fail: the harness's `"a short item's sizes"` assertion. Kani 0.68.0 describes it with
+its placeholder for a message it cannot format, at the line of that assertion.
+
+diff --git a/src/human_interface_device.rs b/src/human_interface_device.rs
+index d54739a..a78faa1 100644
+--- a/src/human_interface_device.rs
++++ b/src/human_interface_device.rs
+@@ -634,7 +634,7 @@
+                 _ => ItemType::Reserved,
+             };
+             let data_bytes = match prefix & 3 {
+-                3 => 4,
++                3 => 3,
+                 code => usize::from(code),
+             };
+             (item_type, prefix >> 4, 1, data_bytes)
