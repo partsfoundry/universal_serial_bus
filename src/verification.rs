@@ -2,7 +2,7 @@ use super::DescriptorError;
 use super::boot_keyboard::{BootReport, KeyAction, changes};
 use super::descriptor::{
     CLASS_HID, CONFIGURATION, ConfigurationHeader, Descriptors, DeviceDescriptor, ENDPOINT,
-    INTERFACE, PROTOCOL_KEYBOARD, SUBCLASS_BOOT, find_boot_keyboard,
+    INTERFACE, PROTOCOL_KEYBOARD, SUBCLASS_BOOT, control_packet_size_code, find_boot_keyboard,
 };
 
 /// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_accepts_only_an_interrupt_in.patch`
@@ -42,9 +42,11 @@ fn the_configuration_walk_is_total_and_accepts_only_an_interrupt_in() {
 /// **The descriptor walk never panics, and every descriptor it yields is whole**: it lies inside
 /// the configuration and inside `wTotalLength`, its first byte is its own length, and an
 /// interface or endpoint descriptor holds its fixed layout, so a caller may index it by that
-/// layout. This is the guarantee every walk built on [`Descriptors`] reads by, including
-/// [`find_boot_keyboard`]. The bound of 25 bytes and the unwind bound of 11 are the first
-/// harness's, for the same reasons.
+/// layout. A walk begins only over a buffer that holds all of `wTotalLength`, and one that ends
+/// without a refusal ends exactly at `wTotalLength`, so no descriptor and no trailing byte inside
+/// the total is dropped unsaid. This is the guarantee every walk built on [`Descriptors`] reads
+/// by, including [`find_boot_keyboard`]. The bound of 25 bytes and the unwind bound of 11 are the
+/// first harness's, for the same reasons.
 #[kani::proof]
 #[kani::unwind(11)]
 fn the_descriptor_walk_is_total_and_yields_whole_descriptors() {
@@ -54,8 +56,20 @@ fn the_descriptor_walk_is_total_and_yields_whole_descriptors() {
     let configuration = &bytes[..len];
     if let Ok(mut walk) = Descriptors::new(configuration) {
         let total = usize::from(walk.header().total_length);
+        assert!(
+            len >= total,
+            "a walk begins only over the whole configuration"
+        );
         let mut end = usize::from(configuration[0]);
-        while let Some(Ok(descriptor)) = walk.next() {
+        loop {
+            let descriptor = match walk.next() {
+                Some(Ok(descriptor)) => descriptor,
+                Some(Err(_)) => break,
+                None => {
+                    assert!(end == total, "a quiet end is at wTotalLength");
+                    break;
+                }
+            };
             let at = descriptor.as_ptr() as usize - configuration.as_ptr() as usize;
             assert!(at == end, "each descriptor starts where the last one ended");
             end = at + descriptor.len();
@@ -79,7 +93,8 @@ fn the_descriptor_walk_is_total_and_yields_whole_descriptors() {
 }
 
 /// Falsification: replayable `falsifications/verification.the_header_parsers_are_total.patch`
-/// **The device descriptor and configuration header parsers are total.**
+/// **The device descriptor and configuration header parsers are total**, and so is the reader
+/// of the control packet size code from a device descriptor's first eight bytes.
 #[kani::proof]
 fn the_header_parsers_are_total() {
     let bytes: [u8; 20] = kani::any();
@@ -87,6 +102,7 @@ fn the_header_parsers_are_total() {
     kani::assume(len <= bytes.len());
     let _ = DeviceDescriptor::parse(&bytes[..len]);
     let _ = ConfigurationHeader::parse(&bytes[..len]);
+    let _ = control_packet_size_code(&bytes[..len]);
 }
 
 /// Falsification: replayable `falsifications/verification.two_reports_produce_a_bounded_number_of_events.patch`
@@ -113,8 +129,9 @@ fn two_reports_produce_a_bounded_number_of_events() {
 /// and a symbolic byte string that long does not finish. This one fixes the shape instead. Every
 /// descriptor's length and type byte is fixed, and every other byte is symbolic: the interface
 /// numbers, alternate settings and class triples, and each endpoint's address, attributes,
-/// packet size and interval. The buffer is cut at a symbolic length, so every truncation point
-/// is in the proof too. The paths this reaches and the first harness does not are the three the
+/// packet size and interval. `wTotalLength` is symbolic up to 41, so the configuration may end
+/// inside any descriptor, and the buffer is cut at a symbolic length, so a buffer shorter than
+/// its total is in the proof too. The paths this reaches and the first harness does not are the three the
 /// walk keeps state for: a boot interface left with no endpoint and then closed by the next
 /// interface, a candidate replaced by a later interface, and an endpoint refused as too small
 /// followed by one that is accepted. The `kani::cover!`s below say each is reached.
@@ -123,7 +140,10 @@ fn two_reports_produce_a_bounded_number_of_events() {
 fn two_interfaces_are_walked_as_two() {
     const TOTAL: usize = 9 + 9 + 7 + 9 + 7;
     let mut bytes = [0u8; TOTAL];
-    bytes[..9].copy_from_slice(&[9, CONFIGURATION, TOTAL as u8, 0, 2, 1, 0, 0xa0, 50]);
+    let total: u8 = kani::any();
+    kani::assume(usize::from(total) <= TOTAL);
+    let total_length = usize::from(total);
+    bytes[..9].copy_from_slice(&[9, CONFIGURATION, total, 0, 2, 1, 0, 0xa0, 50]);
     let interfaces = [9, 25];
     for at in interfaces {
         let shape: [u8; 7] = kani::any();
@@ -145,6 +165,16 @@ fn two_interfaces_are_walked_as_two() {
             && bytes[at + 7] == PROTOCOL_KEYBOARD
     };
     let result = find_boot_keyboard(&bytes[..len]);
+    if len < total_length && len >= 9 {
+        assert!(
+            result
+                == Err(DescriptorError::Incomplete {
+                    received_bytes: len as u16,
+                    total_length: u16::from(total),
+                }),
+            "a buffer short of its total is refused whole"
+        );
+    }
     match result {
         Ok(k) => {
             assert!(k.endpoint & 0x80 != 0, "an IN endpoint");
@@ -160,17 +190,17 @@ fn two_interfaces_are_walked_as_two() {
                     is_boot(at)
                         && k.interface == bytes[at + 2]
                         && k.endpoint == bytes[at + 11] & 0x8f
-                        && len >= at + 16
+                        && total_length >= at + 16
                 }),
                 "an endpoint of the boot interface it names"
             );
         }
         Err(DescriptorError::NoInterruptIn { interface }) => {
             assert!(
-                interfaces
-                    .iter()
-                    .any(|&at| is_boot(at) && interface == bytes[at + 2] && len >= at + 9),
-                "the refusal names a boot interface the buffer holds"
+                interfaces.iter().any(|&at| {
+                    is_boot(at) && interface == bytes[at + 2] && total_length >= at + 9
+                }),
+                "the refusal names a boot interface the configuration holds"
             );
         }
         Err(DescriptorError::PacketTooSmall {
@@ -188,6 +218,7 @@ fn two_interfaces_are_walked_as_two() {
         is_boot(9)
             && !is_boot(25)
             && len == TOTAL
+            && total_length == TOTAL
             && result
                 == Err(DescriptorError::NoInterruptIn {
                     interface: bytes[11]
@@ -214,9 +245,9 @@ fn two_interfaces_are_walked_as_two() {
 
 /// Falsification: replayable `falsifications/verification.two_reports_produce_their_events_in_order.patch`
 /// **Two reports' events come in the promised order and say what changed**: first one event per
-/// modifier bit that flipped, as usage 0xe0 plus the bit, each pressed when the bit is now set;
-/// then releases, then presses, each a usage held in exactly one of the two reports, pressed when
-/// it is the later one. Together with the bound of twenty this is the whole contract [`changes`]
+/// modifier that flipped, as usage 0xe0 plus its bit, each pressed when it is now held (its bit
+/// set or its usage in a key slot); then releases, then presses, each a usage other than a
+/// modifier held in exactly one of the two reports, pressed when it is the later one. Together with the bound of twenty this is the whole contract [`changes`]
 /// documents. It does not prove the converse, that every usage which changed produces an event:
 /// a usage reported twice in one report produces one event by design, and the unit tests pin it.
 #[kani::proof]
@@ -227,8 +258,9 @@ fn two_reports_produce_their_events_in_order() {
     let (Some(before), Some(after)) = (BootReport::parse(&a), BootReport::parse(&b)) else {
         return;
     };
-    // Each event is checked as it arrives, so no loop runs over the events afterwards.
-    let flipped = before.modifiers() ^ after.modifiers();
+    // Each event is checked as it arrives, so no loop runs over the events afterwards. A modifier
+    // is held when its bit is set or its usage is in a key slot.
+    let flipped = before.held_modifiers() ^ after.held_modifiers();
     let modifier_events = flipped.count_ones() as usize;
     let mut n = 0usize;
     let mut next_bit = 0usize;
@@ -245,7 +277,7 @@ fn two_reports_produce_their_events_in_order() {
                 (usage, pressed)
                     == (
                         0xe0 + next_bit as u8,
-                        after.modifiers() & (1 << next_bit) != 0
+                        after.held_modifiers() & (1 << next_bit) != 0
                     ),
                 "modifiers first"
             );
@@ -259,10 +291,12 @@ fn two_reports_produce_their_events_in_order() {
                 (&before, &after)
             };
             assert!(
-                from.keys()
-                    .iter()
-                    .any(|&u| u != 0 && !other.keys().contains(&u) && u == usage),
-                "a usage held in exactly one report"
+                !(0xe0..=0xe7).contains(&usage)
+                    && from
+                        .keys()
+                        .iter()
+                        .any(|&u| u != 0 && !other.keys().contains(&u) && u == usage),
+                "a key other than a modifier, held in exactly one report"
             );
         }
         n += 1;
