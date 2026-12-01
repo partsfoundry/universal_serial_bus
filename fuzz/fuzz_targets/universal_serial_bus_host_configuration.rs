@@ -2,17 +2,19 @@
 //!
 //! The input is one byte string, handed to the device descriptor parser, the control packet size
 //! reader, the configuration header, interface and endpoint parsers, the typed configuration walk,
-//! the match to a boot keyboard and the match to a hub, and to the hub descriptor and status
-//! parsers and the status change bitmap reader. A walk refuses a string shorter than its `wTotalLength`, so
-//! each is run a second time with that field set to the string's length, which reaches the walk on
-//! every input. The crate's Kani harnesses prove the walk and the match total up to 25 bytes in any
-//! shape and 41 bytes in one fixed shape; this reaches the longer, composite configurations a real
-//! device sends, with lengths and types that disagree with each other (fuzz/README.md).
+//! the matches to a boot keyboard, a boot mouse and a hub, and to the hub descriptor and status
+//! parsers and the status change bitmap reader. A walk refuses a string shorter than its
+//! `wTotalLength`, so each is run a second time with that field set to the string's length, which
+//! reaches the walk on every input. The crate's Kani harnesses prove the walk and the matches total
+//! up to 25 bytes in any shape, and the walk and the keyboard match up to 41 bytes in one fixed
+//! shape; this reaches the longer, composite configurations a real device sends, with lengths and
+//! types that disagree with each other (fuzz/README.md).
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use universal_serial_bus_host::boot_keyboard::find_boot_keyboard;
+use universal_serial_bus_host::boot_mouse::find_boot_mouse;
 use universal_serial_bus_host::descriptor::{
     ConfigurationHeader, ConfigurationWalk, DeviceDescriptor, EndpointDescriptor,
     InterfaceDescriptor, Speed, WalkedDescriptor, control_maximum_packet_bytes,
@@ -72,6 +74,11 @@ fn walk(configuration: &[u8]) {
         assert!(keyboard.endpoint & 0x80 != 0);
         assert!(keyboard.endpoint & 0x0f != 0);
         assert!(keyboard.maximum_packet_bytes >= 8);
+    }
+    if let Ok(mouse) = find_boot_mouse(configuration) {
+        assert!(mouse.endpoint & 0x80 != 0);
+        assert!(mouse.endpoint & 0x0f != 0);
+        assert!(mouse.maximum_packet_bytes >= 3);
     }
     if let Ok(hub) = find_hub(configuration) {
         assert!(hub.endpoint & 0x80 != 0);

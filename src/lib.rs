@@ -5,6 +5,8 @@
 #[doc(alias = "usb")]
 pub mod boot_keyboard;
 #[doc(alias = "usb")]
+pub mod boot_mouse;
+#[doc(alias = "usb")]
 pub mod descriptor;
 #[doc(alias = "usb")]
 pub mod device_state;
