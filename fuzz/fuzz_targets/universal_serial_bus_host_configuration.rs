@@ -2,21 +2,24 @@
 //!
 //! The input is one byte string, handed to the device descriptor parser, the control packet size
 //! reader, the configuration header, interface and endpoint parsers, the typed configuration walk,
-//! the matches to a boot keyboard, a boot mouse, a hub, a mass storage interface and any human
-//! interface device, and to the hub descriptor and status parsers and the status change bitmap
-//! reader. A walk refuses a string shorter than its `wTotalLength`, so each is run a second time
-//! with that field set to the string's length, which reaches the walk on every input. The crate's
-//! Kani harnesses prove the walk and the interrupt matches total up to 25 bytes in any shape, the
-//! mass storage match up to 32, the human interface device match in one 34-byte shape, and the
-//! walk and the keyboard match up to 41 bytes in one fixed shape; this reaches the longer,
-//! composite configurations a real device sends, with lengths and types that disagree with each
-//! other (fuzz/README.md).
+//! the matches to a boot keyboard, a boot mouse, a hub, a mass storage interface, any human
+//! interface device and a serial port, and to the hub descriptor and status parsers and the status
+//! change bitmap reader. A walk refuses a string shorter than its `wTotalLength`, so each is run a
+//! second time with that field set to the string's length, which reaches the walk on every input.
+//! The crate's Kani harnesses prove the walk and the interrupt matches total up to 25 bytes in any
+//! shape, the mass storage match up to 32, the human interface device match in one 34-byte shape,
+//! the serial port match in one 67-byte shape, and the walk and the keyboard match up to 41 bytes
+//! in one fixed shape; this reaches the longer, composite configurations a real device sends, with
+//! lengths and types that disagree with each other (fuzz/README.md).
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use universal_serial_bus_host::boot_keyboard::find_boot_keyboard;
 use universal_serial_bus_host::boot_mouse::find_boot_mouse;
+use universal_serial_bus_host::communications_device::{
+    MAXIMUM_SERIAL_PROTOCOL, find_abstract_control_model,
+};
 use universal_serial_bus_host::descriptor::{
     ConfigurationHeader, ConfigurationWalk, DeviceDescriptor, EndpointDescriptor,
     InterfaceDescriptor, Speed, WalkedDescriptor, control_maximum_packet_bytes,
@@ -97,6 +100,13 @@ fn walk(configuration: &[u8]) {
     if let Ok(device) = find_human_interface_device(configuration) {
         assert!(device.endpoint & 0x80 != 0 && device.endpoint & 0x0f != 0);
         assert!(device.maximum_packet_bytes != 0 && device.report_descriptor_bytes != 0);
+    }
+    if let Ok(serial) = find_abstract_control_model(configuration) {
+        assert!(serial.notification & 0x80 != 0 && serial.notification & 0x0f != 0);
+        assert!(serial.bulk_in & 0x80 != 0 && serial.bulk_in & 0x0f != 0);
+        assert!(serial.bulk_out & 0x80 == 0 && serial.bulk_out & 0x0f != 0);
+        assert!(serial.protocol <= MAXIMUM_SERIAL_PROTOCOL);
+        assert!(serial.bulk_in_packet_bytes != 0 && serial.bulk_out_packet_bytes != 0);
     }
 }
 

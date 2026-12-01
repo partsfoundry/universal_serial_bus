@@ -1,0 +1,21 @@
+Falsifies `universal_serial_bus_host::communications_device::verification::the_serial_state_reader_is_total_and_accepts_only_a_serial_state`.
+
+The defect: the reader checks the request type but not the notification code, so it reads any
+class notification with a two-byte payload as a serial state.
+
+Expected to fail: the harness's `"a serial state notification"` assertion. Kani 0.68.0 describes
+it with its placeholder for a message it cannot format, at the line of that assertion.
+
+diff --git a/src/communications_device.rs b/src/communications_device.rs
+index 66fbb07..a26d33b 100644
+--- a/src/communications_device.rs
++++ b/src/communications_device.rs
+@@ -896,7 +896,7 @@
+             RequestKind::Class,
+             Recipient::Interface,
+         );
+-        if request_type != class_from_interface.get() || notification != SERIAL_STATE {
++        if request_type != class_from_interface.get() {
+             return Err(SerialStateError::NotSerialState);
+         }
+         let state = u16::from_le_bytes([state_0, state_1]);

@@ -1,0 +1,21 @@
+Falsifies `universal_serial_bus_host::communications_device::verification::the_line_coding_reader_is_total_and_round_trips`.
+
+The defect: the data bit check is off by one and accepts nine data bits, a count PSTN 1.2 section
+6.3 does not define.
+
+Expected to fail: the harness's `"data bits the specification defines"` assertion. Kani 0.68.0
+describes it with its placeholder for a message it cannot format, at the line of that assertion.
+
+diff --git a/src/communications_device.rs b/src/communications_device.rs
+index 66fbb07..bc46158 100644
+--- a/src/communications_device.rs
++++ b/src/communications_device.rs
+@@ -693,7 +693,7 @@
+         data_bits: u8,
+     ) -> Result<LineCoding, LineCodingError> {
+         match data_bits {
+-            5..=8 | 16 => Ok(LineCoding {
++            5..=9 | 16 => Ok(LineCoding {
+                 bits_per_second,
+                 stop_bits,
+                 parity,

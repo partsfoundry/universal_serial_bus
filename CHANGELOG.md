@@ -55,6 +55,13 @@ sentence beside it.
   request for the report descriptor, `items` reads it one item at a time, and `main_items` parses
   it into `ReportField` values and collections, refusing with `ReportDescriptorError`. Three Kani
   harnesses prove them, and a third fuzz target reaches report descriptors of any length.
+- The `communications_device` class module, a serial port on the abstract control model:
+  `find_abstract_control_model` matches the communications interface, its notification endpoint
+  and the data interface its union names with that interface's bulk pair. It refuses with
+  `CommunicationsDeviceError`, which wraps `DescriptorError`. It builds `SET_LINE_CODING`,
+  `GET_LINE_CODING`, `SET_CONTROL_LINE_STATE` and `SEND_BREAK`, reads and writes `LineCoding`, and
+  reads the `SERIAL_STATE` notification as a `SerialState`. Three Kani harnesses prove the match
+  and both readers.
 - The descriptor parsers' error is `DescriptorError`, a name that ends in `Error`, and a
   malformed descriptor's position is its field `offset`.
 - The walk reads exactly `wTotalLength` bytes. It refuses a shorter buffer as the new
