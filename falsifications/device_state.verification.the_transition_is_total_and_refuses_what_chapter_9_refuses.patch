@@ -1,0 +1,22 @@
+Falsifies `universal_serial_bus_host::device_state::verification::the_transition_is_total_and_refuses_what_chapter_9_refuses`.
+
+The defect: `SET_ADDRESS` to a configured device loses its refusal. Chapter 9 leaves that request
+unspecified (USB 2.0 section 9.4.6), and the model then moves the device silently to the address
+state, as if the request had deconfigured it.
+
+Expected to fail: the assertion "SET_ADDRESS in configured is refused".
+
+diff --git a/src/device_state.rs b/src/device_state.rs
+index aeacbf8..7369a95 100644
+--- a/src/device_state.rs
++++ b/src/device_state.rs
+@@ -393,9 +393,6 @@ impl DeviceState {
+         if bus_address > MAXIMUM_BUS_ADDRESS {
+             return Err(TransitionError::BusAddressAboveMaximum { bus_address });
+         }
+-        if let DeviceState::Configured { .. } = self {
+-            return Err(TransitionError::BusAddressWhileConfigured);
+-        }
+         match BusAddress::new(bus_address) {
+             Some(bus_address) => Ok(DeviceState::Addressed { bus_address }),
+             None => Ok(DeviceState::Default),

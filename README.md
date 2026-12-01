@@ -15,8 +15,8 @@ controller.
 
 ## What it does
 
-The crate root, `descriptor` and `request` hold chapter 9 of the USB 2.0 specification, which every
-device speaks:
+The crate root, `descriptor`, `request` and `device_state` hold chapter 9 of the USB 2.0
+specification, which every device speaks:
 
 - `descriptor` parses the device descriptor, the configuration header, and the interface and
   endpoint descriptors. It walks a configuration one descriptor at a time (`Descriptors`), and one
@@ -27,6 +27,12 @@ device speaks:
 - `request` builds the standard setup packets `GET_DESCRIPTOR` and `SET_CONFIGURATION`, with a
   typed `bmRequestType` from which a class builds its own requests, and turns a setup packet into
   its eight wire bytes and back.
+- `device_state` tracks where a device stands in the six states of chapter 9: attached, powered,
+  default, address, configured and suspended. An event is power on or off, a reset, an
+  acknowledged `SET_ADDRESS` or `SET_CONFIGURATION`, a suspend or a resume.
+  `DeviceState::transition` takes the state and one `DeviceEvent` and answers the next state, or
+  a `TransitionError` for an event chapter 9 forbids or leaves unspecified in that state. Timing,
+  such as reset recovery, is the caller's.
 
 Each device class is a module of its own. There is one today:
 
@@ -72,10 +78,39 @@ fn main() -> Result<(), BootKeyboardError> {
 }
 ```
 
+Track a device through enumeration, and refuse a request chapter 9 does not allow:
+
+```rust
+use universal_serial_bus_host::device_state::{DeviceEvent, DeviceState, TransitionError};
+
+fn main() -> Result<(), TransitionError> {
+    let mut state = DeviceState::Attached;
+    for event in [
+        DeviceEvent::PowerOn,
+        DeviceEvent::Reset,
+        DeviceEvent::SetAddress { bus_address: 5 },
+        DeviceEvent::SetConfiguration { value: 1 },
+    ] {
+        state = state.transition(event)?;
+    }
+    assert_eq!(state.bus_address(), Some(5));
+
+    // A configured device takes no new address until it is deconfigured.
+    assert_eq!(
+        state.transition(DeviceEvent::SetAddress { bus_address: 6 }),
+        Err(TransitionError::BusAddressWhileConfigured)
+    );
+    let deconfigured = state.transition(DeviceEvent::SetConfiguration { value: 0 })?;
+    assert!(matches!(deconfigured, DeviceState::Addressed { .. }));
+    Ok(())
+}
+```
+
 ## What is proven
 
-Eight [Kani](https://github.com/model-checking/kani) harnesses, in `src/verification.rs`. Each
-proof holds for every input up to the bound it names. Five are about chapter 9:
+Ten [Kani](https://github.com/model-checking/kani) harnesses: eight in `src/verification.rs`
+and two in the `verification` module of `src/device_state.rs`. Each proof holds for every input up
+to the bound it names. Five are about the descriptors of chapter 9:
 
 - `the_header_parsers_are_total`: for every byte string of up to 20 bytes, the device descriptor,
   configuration header, interface descriptor and endpoint descriptor parsers and
@@ -92,6 +127,18 @@ proof holds for every input up to the bound it names. Five are about chapter 9:
 - `two_interfaces_pair_their_own_endpoints`: one fixed 41-byte shape holds two interfaces with an
   endpoint after each, and the buffer is cut at every length. The walk yields each interface and
   endpoint in order, read from its own bytes, and pairs each endpoint with its own interface.
+
+Two are about the device states of chapter 9, and need no bound, since every state and event is
+in the proof:
+
+- `the_transition_is_total_and_refuses_what_chapter_9_refuses`: for every state and event,
+  `DeviceState::transition` never panics. It accepts a request only in default, address or
+  configured, and refuses `SET_ADDRESS` above 127 or to a configured device and
+  `SET_CONFIGURATION` to a device in default. A power loss ends in attached, a reset in default,
+  and a resume in the state the suspend left.
+- `configured_is_entered_only_when_addressed`: one event moves a device into configured, awake or
+  suspended, only from address, and a device starts in attached. By induction, no sequence of
+  events of any length reaches configured without passing through address.
 
 Two are about the boot keyboard's interface match:
 
@@ -153,7 +200,7 @@ cargo kani setup
 
 CI uses version 0.68.0, and another version may verify differently.
 
-Then `cargo kani`, from the crate's directory, runs all eight harnesses. On a Linux `x86_64` host that
+Then `cargo kani`, from the crate's directory, runs all ten harnesses. On a Linux `x86_64` host that
 takes about 6.5 minutes and peaks near 2.2 gigabytes of memory. To run one harness, give its full
 path and `--exact`:
 
@@ -176,7 +223,7 @@ A passing run prints several lines that look alarming. Expect all of them:
 - Source paths under `/home/runner/.rustup`, a directory that does not exist on your machine. They
   come from the toolchain Kani ships.
 
-Trust the last line of the run: `Complete - 8 successfully verified harnesses, 0 failures, 8 total.`
+Trust the last line of the run: `Complete - 10 successfully verified harnesses, 0 failures, 10 total.`
 
 ### Running one falsification patch
 
@@ -186,7 +233,9 @@ cargo kani --harness verification::the_header_parsers_are_total --exact   # ends
 git checkout -- src
 ```
 
-The harness name is the part of the patch's file name after `verification.`. The run ends with
+The harness name is the part of the patch's file name after `verification.`. A patch whose name
+starts with `device_state.verification.` falsifies a harness in `src/device_state.rs`, and its
+full path is `device_state::verification::` and that name. The run ends with
 `Complete - 0 successfully verified harnesses, 1 failures, 1 total.`. Which checks fail depends on
 what the harness proves. A harness with assertions fails at the assertion the patch breaks, and the
 failed check carries the assertion's message. A harness that proves only that a function never
@@ -213,9 +262,12 @@ ignores both. The weekly fuzz job runs both targets for a bounded time.
 
 ## BUGS
 
-- One device class: the crate has the boot keyboard module and no other. It does not track a
-  device's states (attached, powered, default, addressed, configured), does not enumerate a device
-  for the caller, and has no hub class.
+- One device class: the crate has the boot keyboard module and no other. It does not enumerate a
+  device for the caller, and has no hub class.
+- Device states without timing: `device_state` takes a request as an event only once the device
+  has acknowledged it, and does not check a `SET_CONFIGURATION` value against the device's
+  configuration descriptors. It does not wait out reset recovery or the settle time after
+  `SET_ADDRESS`, and models no device detached from its port: a caller drops the state then.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
   subclass 1, protocol 1), parses no HID report descriptor, and refuses a device with no boot
   interface as `BootKeyboardError::NoBootKeyboard`.
