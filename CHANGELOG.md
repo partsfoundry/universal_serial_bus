@@ -52,6 +52,11 @@ sentence beside it.
 - The `SET_IDLE` and `SET_PROTOCOL` texts follow the Human Interface Device (HID) class
   definition 1.11. The report parser says why it skips byte 1.
 - The README states how to fuzz and how Rust 1.84 fails. It lists every Kani warning.
+- `device_state` models the device states of chapter 9 (USB 2.0 section 9.1.1) from the host
+  side. `DeviceState::transition` takes a state and a `DeviceEvent` and answers the next state, or
+  a `TransitionError` for every event chapter 9 forbids or leaves unspecified in that state. Two
+  Kani harnesses prove the transition total and prove that a device reaches configured only
+  through address.
 
 ## BUGS
 
