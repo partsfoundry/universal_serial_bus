@@ -564,8 +564,10 @@ pub enum ItemType {
     Long,
 }
 
-/// **One item of a report descriptor** (HID 1.11 section 6.2.2), as [`items`] reads it.
+/// **One item of a report descriptor** (HID 1.11 section 6.2.2), as [`items`] reads it. Only
+/// [`items`] builds one, and a later release may add a field, so a pattern on it ends in `..`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Item<'a> {
     /// Where the item starts, in bytes from the start of the report descriptor.
     pub offset: usize,
