@@ -1346,7 +1346,6 @@ mod verification {
                 command_block_bytes == len && len > MAXIMUM_COMMAND_BLOCK_BYTES,
                 "too long names the length of a long block"
             ),
-            Err(_) => panic!("no other refusal"),
             Ok(_) => {}
         }
         if let Ok(wrapper) = built {
@@ -1396,7 +1395,6 @@ mod verification {
                 assert!(highest == reply[0], "the byte named");
                 assert!(highest > MAXIMUM_LOGICAL_UNIT, "above 15");
             }
-            Err(_) => panic!("no other refusal"),
         }
     }
 
