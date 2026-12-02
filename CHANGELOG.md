@@ -57,7 +57,7 @@ sentence beside it.
 - `SetupPacket` builds `GET_CONFIGURATION`, `GET_INTERFACE`, `SET_INTERFACE`, the device's and an
   endpoint's `GET_STATUS`, and `CLEAR_FEATURE` and `SET_FEATURE` of an endpoint's halt and of remote
   wakeup. `DeviceStatus` and `EndpointStatus` read the replies and refuse as a
-  `StandardStatusError`, proved by a Kani harness. The request codes and feature selectors are in
+  `StandardStatusError`, proved by a Kani harness. The request codes are in
   `request`, and `hub` no longer has its own `GET_STATUS`, `CLEAR_FEATURE` and `SET_FEATURE`.
 - `set_lights` builds the `SET_REPORT` that sets a boot keyboard's lights, and `Lights` is the
   one-byte report it carries. `SET_REPORT` and `LIGHTS_BYTES` support it. A Kani harness proves the

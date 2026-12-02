@@ -25,7 +25,7 @@ USB 2.0 specification, which every device speaks:
   `bMaxPacketSize0` from the first eight bytes of its device descriptor
   (`control_packet_size_code`) and turns it into bytes for a given speed. `StringDescriptor` reads
   a string descriptor as UTF-16 code units.
-- `request` builds chapter 9's standard setup packets and reads `GET_STATUS` replies
+- `request` builds most of chapter 9's setup packets and reads `GET_STATUS` replies
   (`DeviceStatus`, `EndpointStatus`). A class builds its own from a typed `bmRequestType`, and each
   packet turns into its eight wire bytes and back.
 - `device_state` tracks where a device stands in the six states of chapter 9: attached, powered,
@@ -272,7 +272,8 @@ rustup target add x86_64-unknown-none aarch64-unknown-none-softfloat riscv64imac
 cargo build --lib --target x86_64-unknown-none   # also aarch64-unknown-none-softfloat, riscv64imac-unknown-none-elf
 ```
 
-Without `rustup target add`, the first bare-metal build stops with `can't find crate for core`. The tests run on the host in a fraction of a second.
+Without `rustup target add`, the first bare-metal build stops with `can't find crate for core`. The
+tests run on the host in a fraction of a second.
 
 ### Running the proofs
 

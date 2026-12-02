@@ -35,9 +35,9 @@ pub const GET_INTERFACE: u8 = 10;
 pub const SET_INTERFACE: u8 = 11;
 
 /// The feature selector `ENDPOINT_HALT` (USB 2.0 Table 9-6).
-pub const ENDPOINT_HALT: u16 = 0;
+const ENDPOINT_HALT_SELECTOR: u16 = 0;
 /// The feature selector `DEVICE_REMOTE_WAKEUP` (USB 2.0 Table 9-6).
-pub const DEVICE_REMOTE_WAKEUP: u16 = 1;
+const DEVICE_REMOTE_WAKEUP_SELECTOR: u16 = 1;
 
 /// How many bytes the reply to a standard `GET_STATUS` holds (USB 2.0 section 9.4.5).
 pub const STANDARD_STATUS_BYTES: usize = 2;
@@ -458,7 +458,7 @@ impl SetupPacket {
             Direction::HostToDevice,
             Recipient::Endpoint,
             CLEAR_FEATURE,
-            ENDPOINT_HALT,
+            ENDPOINT_HALT_SELECTOR,
             endpoint,
             0,
         )
@@ -480,7 +480,7 @@ impl SetupPacket {
             Direction::HostToDevice,
             Recipient::Endpoint,
             SET_FEATURE,
-            ENDPOINT_HALT,
+            ENDPOINT_HALT_SELECTOR,
             endpoint,
             0,
         )
@@ -501,7 +501,7 @@ impl SetupPacket {
             Direction::HostToDevice,
             Recipient::Device,
             CLEAR_FEATURE,
-            DEVICE_REMOTE_WAKEUP,
+            DEVICE_REMOTE_WAKEUP_SELECTOR,
             0,
             0,
         )
@@ -523,7 +523,7 @@ impl SetupPacket {
             Direction::HostToDevice,
             Recipient::Device,
             SET_FEATURE,
-            DEVICE_REMOTE_WAKEUP,
+            DEVICE_REMOTE_WAKEUP_SELECTOR,
             0,
             0,
         )
@@ -714,8 +714,9 @@ pub struct DeviceStatus(u16);
 
 impl DeviceStatus {
     /// Parse the two bytes of the reply. A longer buffer is accepted and its tail ignored. Bits 2
-    /// to 4 are accepted and not read: USB 2.0 reserves them, and USB 3.2 section 9.4.5 defines
-    /// them as a device's low-power link settings.
+    /// to 4 are accepted, and [`DeviceStatus::status_word`] holds them: USB 2.0 reserves them, and
+    /// USB 3.2 section 9.4.5 defines them as the enables of link states U1 and U2 and of latency
+    /// tolerance messages.
     ///
     /// # Errors
     ///
@@ -762,6 +763,19 @@ impl DeviceStatus {
     /// ```
     pub const fn is_remote_wakeup_enabled(&self) -> bool {
         self.0 & 0x2 != 0
+    }
+
+    /// The whole status word, as the device sent it. No bit above 4 is set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::DeviceStatus;
+    ///
+    /// assert_eq!(DeviceStatus::parse(&[0x1c, 0]).unwrap().status_word(), 0x001c);
+    /// ```
+    pub const fn status_word(&self) -> u16 {
+        self.0
     }
 }
 
@@ -981,6 +995,7 @@ mod tests {
             match DeviceStatus::parse(&bytes) {
                 Ok(status) => {
                     assert!(word <= 0x1f);
+                    assert_eq!(status.status_word(), word);
                     assert_eq!(status.is_self_powered(), word % 2 == 1);
                     assert_eq!(status.is_remote_wakeup_enabled(), word / 2 % 2 == 1);
                 }
