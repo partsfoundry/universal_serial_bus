@@ -1229,7 +1229,7 @@ mod tests {
     }
 
     /// **The table is the one the Linux cross-check compared.** The table was written from the
-    /// Usage Tables and the header, then compared with `hid_keyboard[]` in
+    /// Usage Tables and FreeBSD's header, then compared with `hid_keyboard[]` in
     /// `drivers/hid/hid-input.c` at `torvalds/linux@cbbddb6b08cc9900a87cccaa9b22bbe06aa4f50a`
     /// (GPL-2.0-or-later). The comparison read that array's entries for usages 0x04 to 0x8b and
     /// 0xe0 to 0xe7 as numbers and compared them with [`evdev_code`], a
