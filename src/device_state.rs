@@ -16,8 +16,8 @@
 //! **A request is an event only once the device has acknowledged it.** A device answers a
 //! `SET_CONFIGURATION` whose value names none of its configurations with a request error (USB 2.0
 //! section 9.4.7), and a request that stalls changes no state. So a caller hands
-//! [`DeviceEvent::SetBusAddress`] and [`DeviceEvent::SetConfiguration`] to the model after the status
-//! stage completes, and checks a configuration value against the device's configuration
+//! [`DeviceEvent::SetBusAddress`] and [`DeviceEvent::SetConfiguration`] to the model after the
+//! status stage completes, and checks a configuration value against the device's configuration
 //! descriptors ([`crate::descriptor::ConfigurationHeader`]) itself.
 
 use core::num::NonZeroU8;
