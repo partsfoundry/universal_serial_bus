@@ -85,7 +85,8 @@ Each device class is a module of its own. There are six today:
   builds the request that fetches the report descriptor (`get_report_descriptor`) and reads the
   report descriptor one item at a time (`items`). `main_items` parses it into its main items: each
   field of a report with the global and local state in effect at it (`ReportField`), and the
-  collections around them. Refusals are `ReportDescriptorError`.
+  collections around them. A field's `usages` reads its usages in item order, and expands each
+  range only as far as the caller reads. Refusals are `ReportDescriptorError`.
 - `communications_device`, a serial port on the communications device class (CDC) abstract
   control model (ACM), such as a microcontroller's console. `find_abstract_control_model` finds its
   communications and data interfaces and their three endpoints, and refuses with
@@ -269,7 +270,7 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all twenty-nine harnesses. On a Linux `x86_64` host that takes about 20
+crate's directory, runs all thirty-one harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
@@ -336,8 +337,9 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
 - Report layouts, not report values: `main_items` gives each field's size, count, usages and
   limits in order, and leaves it to the caller to add up the bit offsets within each report and to
   read values out of a report. It refuses a `Delimiter`, which offers alternative usages, and a
-  long item. It bounds what the specification leaves open: 32 usages before one main item, 16
-  nested collections and 4 pushed global states.
+  long item. It bounds what the specification leaves open: 16 nested collections and 4 pushed
+  global states. A field may carry any number of usages. A usage range must name its minimum
+  first, end no lower than it starts and stay on one usage page; the parser refuses any other.
 - A serial port only: `find_abstract_control_model` takes class 2, subclass 2 and protocols 0 to
   6, with the header functional descriptor first and the data interface after the communications
   interface. It refuses network functions and vendor serial chips. Of the notifications, it reads

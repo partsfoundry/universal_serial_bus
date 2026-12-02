@@ -62,7 +62,7 @@ Four are about mass storage, in `src/mass_storage.rs`:
   status signature and the command's tag, whose residue is within the transfer unless the status
   is a phase error.
 
-Three are about any human interface device, in `src/human_interface_device.rs`:
+Five are about any human interface device, in `src/human_interface_device.rs`:
 
 - `the_human_interface_device_match_is_total_and_accepts_only_an_interrupt_in`: for every
   34-byte configuration laid out as a configuration, an interface, a class descriptor and an
@@ -74,12 +74,21 @@ Three are about any human interface device, in `src/human_interface_device.rs`:
   bytes, `items` never panics and each item starts where the last ended. A short item carries 0, 1,
   2 or 4 bytes, and a read without a refusal ends at the last byte.
 - `the_main_item_parser_is_total_and_accepts_only_balanced_collections`: from any collection
-  depth, saved state count, report id and logical minimum within the parser's bounds, and up to
-  three pending usages, one more short item with any prefix and data never panics. It refuses and
-  stops, opens one collection, closes one that is open, yields a field, or reaches the end, which
-  it accepts only with no collection open. The parser starts with none open, so by induction it
+  depth, saved state count, report id and logical minimum within the parser's bounds, any count of
+  usages waiting and any `Usage Minimum` waiting for its maximum, one more short item with any
+  prefix and data never panics. It refuses and stops, opens one collection, closes one that is
+  open, yields a field, or reaches the end, which it accepts only with no collection open. It
+  accepts no main item while a range is open. The parser starts with none open, so by induction it
   never closes a collection it did not open and closes every one it opened in a descriptor it
   accepts.
+- `a_broken_usage_range_is_refused_where_it_breaks`: for any three local items, each a `Usage`,
+  `Usage Minimum` or `Usage Maximum` with a value up to 2, before an `Input`, the parser accepts
+  the field exactly when a model that pairs each minimum with the maximum after it does, and
+  otherwise refuses with the model's variant at the model's offset. The accepted field counts the
+  model's usages and keeps the three items.
+- `a_field_yields_its_usages_in_item_order`: for any three such items the parser accepts, the
+  usages are the model's list in order, `nth` lands on any one of them, and the count left is
+  exact at every step.
 
 Three are about a serial port, in `src/communications_device.rs`:
 

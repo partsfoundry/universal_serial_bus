@@ -103,6 +103,14 @@ sentence beside it.
   refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the bitmap
   reader never past the port count and the match an interrupt `IN`. The configuration fuzz target
   reaches it too.
+- `ReportField::usages` yields every usage of a field in item order, as a `Usages` iterator that
+  expands each `Usage Minimum` to `Usage Maximum` range as the caller reads it. A field may mix
+  single usages and ranges and carry any number of either. `ReportField<'a>` and `MainItem<'a>`
+  borrow the descriptor for it. `usage_minimum`, `usage_maximum`, `MAXIMUM_USAGES` and
+  `ReportDescriptorError::TooManyUsages` are gone. The parser refuses a maximum with no minimum
+  (`UsageMaximumWithoutMinimum`) and a minimum with no maximum (`UsageMinimumWithoutMaximum`).
+  It also refuses a maximum below its minimum (`UsageMaximumBelowMinimum`), which it accepted
+  before, and a range across two usage pages (`UsageRangeAcrossPages`).
 - `CommandBlockWrapper::new` refuses an empty command block, or one past 16 bytes, as a
   `CommandBlockError`, and takes its logical unit as a `LogicalUnit`, a number from 0 to 15.
   `maximum_logical_unit` answers a `LogicalUnit`, or a `MaximumLogicalUnitError` that names a reply
