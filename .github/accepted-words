@@ -3,3 +3,4 @@
 # nobody says its expansion). A line without a reason is refused. Plurals with `s` or `es` follow.
 #
 # lba  the specifications and every reader say LBA
+kana  Human Interface Device (HID) Usage Tables 1.5 section 11 names light usage 0x05 Kana

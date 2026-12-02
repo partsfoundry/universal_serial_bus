@@ -325,15 +325,15 @@ pub const LIGHTS_BYTES: usize = 1;
 /// key.
 ///
 /// Name: provisional. `OutputReport` was the other candidate, for the specification's word, and it
-/// says which way the bytes go and not what they mean. The fields follow evdev's `KEY_NUMLOCK`,
-/// `KEY_CAPSLOCK` and `KEY_SCROLLLOCK`.
+/// says which way the bytes go and not what they mean. The fields spell out the
+/// keycaps' Num and Caps.
 ///
 /// # Examples
 ///
 /// ```
 /// use universal_serial_bus_host::boot_keyboard::Lights;
 ///
-/// let lights = Lights { capslock: true, ..Lights::default() };
+/// let lights = Lights { capitals_lock: true, ..Lights::default() };
 /// assert_eq!(lights.to_le_bytes(), [0x02]);
 /// assert_eq!(Lights::default().to_le_bytes(), [0x00]);
 /// ```
@@ -341,11 +341,11 @@ pub const LIGHTS_BYTES: usize = 1;
 #[doc(alias = "LED")]
 pub struct Lights {
     /// Num Lock, bit 0.
-    pub numlock: bool,
+    pub number_lock: bool,
     /// Caps Lock, bit 1.
-    pub capslock: bool,
+    pub capitals_lock: bool,
     /// Scroll Lock, bit 2.
-    pub scrolllock: bool,
+    pub scroll_lock: bool,
     /// Compose, bit 3.
     pub compose: bool,
     /// Kana, bit 4.
@@ -361,13 +361,13 @@ impl Lights {
     /// ```
     /// use universal_serial_bus_host::boot_keyboard::Lights;
     ///
-    /// let lights = Lights { numlock: true, kana: true, ..Lights::default() };
+    /// let lights = Lights { number_lock: true, kana: true, ..Lights::default() };
     /// assert_eq!(lights.to_le_bytes(), [0x11]);
     /// ```
     pub const fn to_le_bytes(self) -> [u8; LIGHTS_BYTES] {
-        [(self.numlock as u8)
-            | ((self.capslock as u8) << 1)
-            | ((self.scrolllock as u8) << 2)
+        [(self.number_lock as u8)
+            | ((self.capitals_lock as u8) << 1)
+            | ((self.scroll_lock as u8) << 2)
             | ((self.compose as u8) << 3)
             | ((self.kana as u8) << 4)]
     }
@@ -935,21 +935,21 @@ mod tests {
         let cases = [
             (
                 Lights {
-                    numlock: true,
+                    number_lock: true,
                     ..off
                 },
                 0x01,
             ),
             (
                 Lights {
-                    capslock: true,
+                    capitals_lock: true,
                     ..off
                 },
                 0x02,
             ),
             (
                 Lights {
-                    scrolllock: true,
+                    scroll_lock: true,
                     ..off
                 },
                 0x04,
