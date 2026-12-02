@@ -103,6 +103,13 @@ sentence beside it.
   refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the bitmap
   reader never past the port count and the match an interrupt `IN`. The configuration fuzz target
   reaches it too.
+- `CommandBlockWrapper::new` refuses an empty command block, or one past 16 bytes, as a
+  `CommandBlockError`, and takes its logical unit as a `LogicalUnit`, a number from 0 to 15.
+  `maximum_logical_unit` answers a `LogicalUnit`, or a `MaximumLogicalUnitError` that names a reply
+  of the wrong length or a number above 15. Each answered `None` for several causes before.
+- `set_control_line_state` takes `ControlLines`, which names data terminal ready and request to
+  send, in place of two bare flags.
+- `human_interface_device::Item` is non-exhaustive, as every other public struct is.
 
 ## BUGS
 
