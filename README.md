@@ -15,24 +15,37 @@ controller.
 
 ## What it does
 
-The crate root, `descriptor`, `request` and `device_state` hold chapter 9 of the USB 2.0
-specification, which every device speaks:
+The crate root, `descriptor`, `request`, `device_state` and `enumeration` hold chapter 9 of the
+USB 2.0 specification, which every device speaks:
 
 - `descriptor` parses the device descriptor, the configuration header, and the interface and
   endpoint descriptors. It walks a configuration one descriptor at a time (`Descriptors`), and one
   typed descriptor at a time (`ConfigurationWalk`), which reads each interface and endpoint into its
   fields and pairs each endpoint with the interface it belongs to. It also reads the device's
   `bMaxPacketSize0` from the first eight bytes of its device descriptor
-  (`control_packet_size_code`) and turns it into bytes for a given speed.
-- `request` builds the standard setup packets `GET_DESCRIPTOR` and `SET_CONFIGURATION`, with a
-  typed `bmRequestType` from which a class builds its own requests, and turns a setup packet into
-  its eight wire bytes and back.
+  (`control_packet_size_code`) and turns it into bytes for a given speed. `StringDescriptor` reads
+  a string descriptor as UTF-16 code units.
+- `request` builds the standard setup packets `GET_DESCRIPTOR` (of any descriptor, and of a
+  string in a given language), `SET_ADDRESS` and `SET_CONFIGURATION`. Each carries a typed
+  `bmRequestType` from which a class builds its own requests, and a setup packet turns into its
+  eight wire bytes and back.
 - `device_state` tracks where a device stands in the six states of chapter 9: attached, powered,
   default, address, configured and suspended. An event is power on or off, a reset, an
   acknowledged `SET_ADDRESS` or `SET_CONFIGURATION`, a suspend or a resume.
   `DeviceState::transition` takes the state and one `DeviceEvent` and answers the next state, or
   a `TransitionError` for an event chapter 9 forbids or leaves unspecified in that state. Timing,
   such as reset recovery, is the caller's.
+- `enumeration` is the plan a host follows to enumerate any device, on a root port or behind a
+  hub. It reads the first eight bytes of the device descriptor at address 0 for the control
+  endpoint's packet size, then sends `SET_ADDRESS`, or takes the address a host controller that
+  sends it itself reports (`bus_address_assigned`). At the new address it reads the whole device
+  descriptor, the configuration header and the whole first configuration. If asked, it then reads
+  the language list and the manufacturer, product and serial number strings. `Enumeration` builds
+  each control transfer (`next_transfer`), checks each reply (`consume`), and ends in an
+  `EnumeratedDevice` or an `EnumerationError` naming the step that failed. It performs no transfer
+  and keeps no time; the caller's host controller driver carries the transfers and waits the
+  intervals chapter 9 sets. The configuration it read is what each class module's match reads,
+  and a hub's port status gives the speed at which the plan begins for a device behind that hub.
 
 Each device class is a module of its own. There are six today:
 
@@ -176,9 +189,10 @@ fn main() -> Result<(), HubError> {
 
 ## What is proven
 
-Twenty-four [Kani](https://github.com/model-checking/kani) harnesses: eleven in `src/verification.rs`,
-and each later module's in a `verification` module at the end of its own file. Each proof holds for
-every input up to the bound it names. Five are about the descriptors of chapter 9:
+Twenty-eight [Kani](https://github.com/model-checking/kani) harnesses: fifteen in
+`src/verification.rs`, and each later module's in a `verification` module at the end of its own
+file. Each proof holds for every input up to the bound it names. Five are about the descriptors of
+chapter 9:
 
 - `the_header_parsers_are_total`: for every byte string of up to 20 bytes, the device descriptor,
   configuration header, interface descriptor and endpoint descriptor parsers and
@@ -195,6 +209,22 @@ every input up to the bound it names. Five are about the descriptors of chapter 
 - `two_interfaces_pair_their_own_endpoints`: one fixed 41-byte shape holds two interfaces with an
   endpoint after each, and the buffer is cut at every length. The walk yields each interface and
   endpoint in order, read from its own bytes, and pairs each endpoint with its own interface.
+- `the_device_descriptor_parser_is_total_and_reads_each_field_from_its_byte`: for every byte
+  string of up to 20 bytes, `DeviceDescriptor::parse` never panics, accepts only a whole device
+  descriptor, and reads each field from the byte USB 2.0 Table 9-8 gives it.
+
+Three are about enumeration. Each drives the plan at any speed, any address from 1 to 127, with or
+without strings, through up to nine steps, each answered by up to 20 bytes the solver chooses:
+
+- `the_enumeration_step_is_total`: building each transfer and taking each reply never panic, a
+  refusal names the step that was pending, and the plan ends within nine steps.
+- `no_request_reaches_a_nonzero_bus_address_before_it_is_assigned`: every transfer before
+  `SET_ADDRESS` goes to address 0, `SET_ADDRESS` carries the plan's address and is issued once,
+  and every transfer after it goes to that address.
+- `a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address`: a host controller's
+  report of its own address step moves the plan on only where `SET_ADDRESS` stands and only for
+  an address from 1 to 127, and every transfer after it goes to the address the controller
+  reported.
 
 Two are about the device states of chapter 9, and need no bound, since every state and event is
 in the proof:
@@ -239,7 +269,7 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all twenty-four harnesses. On a Linux `x86_64` host that takes about 20
+crate's directory, runs all twenty-eight harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
@@ -267,8 +297,11 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
 ## BUGS
 
 - Six device classes: the crate has the boot keyboard, boot mouse, hub, mass storage, human
-  interface device and serial port modules and no other. It does not enumerate a device for the
-  caller.
+  interface device and serial port modules and no other.
+- Enumeration reads the first configuration only, and choosing among several is the caller's. It
+  checks the configuration's length and header but does not walk the descriptors beneath it, so
+  a defect there reaches the class module that walks it. It reads strings in the first language
+  the device lists, and does not decode them.
 - Device states without timing: `device_state` takes a request as an event only once the device
   has acknowledged it, and does not check a `SET_CONFIGURATION` value against the device's
   configuration descriptors. It does not wait out reset recovery or the settle time after

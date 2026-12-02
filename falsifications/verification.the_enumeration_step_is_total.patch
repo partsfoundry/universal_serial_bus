@@ -1,0 +1,20 @@
+Falsifies `universal_serial_bus_host::verification::the_enumeration_step_is_total`.
+
+The defect: the first step reads `bMaxPacketSize0` at byte 7 of the reply without checking that the
+device sent eight bytes, so a short or empty reply is an out-of-bounds read.
+
+Expected to fail: the bounds check on `reply[7]` in `Enumeration::consume`.
+
+diff --git a/src/enumeration.rs b/src/enumeration.rs
+index c4ff80b..21a691f 100644
+--- a/src/enumeration.rs
++++ b/src/enumeration.rs
+@@ -561,7 +561,7 @@ impl Enumeration {
+         let descriptor = |refusal| refuse(EnumerationErrorKind::Descriptor(refusal));
+         let stage = match self.stage {
+             Stage::ReadControlPacketSize => {
+-                let code = control_packet_size_code(reply).map_err(descriptor)?;
++                let code = reply[7];
+                 let Some(bytes) = control_maximum_packet_bytes(code, self.speed) else {
+                     return Err(refuse(EnumerationErrorKind::ControlPacketSizeNotAllowed {
+                         control_packet_size_code: code,
