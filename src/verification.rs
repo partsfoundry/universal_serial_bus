@@ -425,13 +425,12 @@ fn two_reports_produce_their_events_in_order() {
 #[kani::proof]
 fn the_lights_report_sets_one_bit_for_each_light() {
     let lit: [bool; 5] = kani::any();
-    let [number_lock, capitals_lock, scroll_lock, compose, kana] = lit;
     let lights = Lights {
-        number_lock,
-        capitals_lock,
-        scroll_lock,
-        compose,
-        kana,
+        num_lock: lit[0],
+        caps_lock: lit[1],
+        scroll_lock: lit[2],
+        compose: lit[3],
+        kana: lit[4],
     };
     let [report] = lights.to_le_bytes();
     let bit: u8 = kani::any();

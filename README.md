@@ -58,7 +58,7 @@ Each device class is a module of its own. There are six today:
 - `boot_mouse`, a mouse that speaks the HID boot protocol. It finds the mouse's interrupt `IN`
   endpoint on the configuration walk (`find_boot_mouse`) and refuses with its own error,
   `BootMouseError`. It parses the boot report of at least three bytes: the buttons, then the moves
-  along X and Y as signed bytes (`MouseReport`). A host configures it with the keyboard
+  along X and Y as signed bytes (`boot_mouse::BootReport`). A host configures it with the keyboard
   module's `set_boot_protocol` and `set_idle_forever`, which build the same requests for any boot
   interface.
 - `hub`, a USB 2.0 hub, from chapter 11. It parses the hub descriptor (`HubDescriptor`): the port
@@ -342,8 +342,9 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
 - Boot mouse only: `find_boot_mouse` finds a mouse by its interface triple (class 3, subclass 1,
   protocol 2) at alternate setting 0, as `find_boot_keyboard` finds a keyboard. A device with no
   boot mouse interface, a tablet among them, is refused as `BootMouseError::NoBootMouse`.
-  `MouseReport` reads the three bytes the boot protocol promises. A wheel, and buttons past the
-  third, are the device's own bytes and bits, which the caller reads from the buffer itself.
+  `boot_mouse::BootReport` reads the three bytes the boot protocol promises. A wheel, and buttons
+  past the third, are the device's own bytes and bits, which the caller reads from the buffer
+  itself.
 - Bulk-only transport only: `find_mass_storage` finds an interface of class 8 and protocol 0x50
   at alternate setting 0. A device that offers only the USB Attached SCSI protocol, or the older
   control, bulk and interrupt transport, is refused as `MassStorageError::NoBulkOnlyInterface`.

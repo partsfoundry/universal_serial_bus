@@ -13,10 +13,10 @@ index 0958b2f..65b754e 100644
 @@ -366,8 +366,8 @@ impl Lights {
      /// ```
      pub const fn to_le_bytes(self) -> [u8; LIGHTS_BYTES] {
-         [(self.number_lock as u8)
--            | ((self.capitals_lock as u8) << 1)
+         [(self.num_lock as u8)
+-            | ((self.caps_lock as u8) << 1)
 -            | ((self.scroll_lock as u8) << 2)
-+            | ((self.capitals_lock as u8) << 2)
++            | ((self.caps_lock as u8) << 2)
 +            | ((self.scroll_lock as u8) << 1)
              | ((self.compose as u8) << 3)
              | ((self.kana as u8) << 4)]

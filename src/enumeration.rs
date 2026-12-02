@@ -341,9 +341,7 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 ///
 /// ```
 /// use universal_serial_bus_host::descriptor::Speed;
-/// use universal_serial_bus_host::enumeration::{
-///     Enumeration, EnumerationError, EnumerationProgress,
-/// };
+/// use universal_serial_bus_host::enumeration::{Enumeration, EnumerationError, EnumerationProgress};
 /// use universal_serial_bus_host::request::SetupPacket;
 /// # const DEVICE: [u8; 18] = [18, 1, 0, 2, 0, 0, 0, 8, 0x27, 0x06, 1, 0, 0, 0, 1, 4, 11, 1];
 /// # const CONFIGURATION: [u8; 34] = [
