@@ -1232,8 +1232,8 @@ mod tests {
     /// Usage Tables and FreeBSD's header, then compared with `hid_keyboard[]` in
     /// `drivers/hid/hid-input.c` at `torvalds/linux@cbbddb6b08cc9900a87cccaa9b22bbe06aa4f50a`
     /// (GPL-2.0-or-later). The comparison read that array's entries for usages 0x04 to 0x8b and
-    /// 0xe0 to 0xe7 as numbers and compared them with [`evdev_code`], a
-    /// hole counting as 0, as an unmapped entry does there. Four of the 144 differ, and the Usage
+    /// 0xe0 to 0xe7 as numbers and compared them with [`evdev_code`], a hole here matching `unk`
+    /// (`KEY_UNKNOWN`), which an unmapped entry holds there. Four of the 144 differ, and the Usage
     /// Tables decide each: 0x74 `Execute` is a hole here and `KEY_OPEN` there; 0x76 `Menu` is
     /// `KEY_MENU` here and `KEY_PROPS` there; 0x77 `Select` is `KEY_SELECT` here and `KEY_FRONT`
     /// there, since an array of bytes cannot hold 353; and 0x86 `Keypad Equal Sign` is
