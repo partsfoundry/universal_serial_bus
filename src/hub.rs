@@ -38,7 +38,10 @@ use core::num::NonZeroU8;
 use crate::descriptor::{
     ConfigurationWalk, DescriptorError, Speed, TransferType, WalkedDescriptor,
 };
-use crate::request::{Direction, GET_DESCRIPTOR, Recipient, RequestKind, RequestType, SetupPacket};
+use crate::request::{
+    CLEAR_FEATURE, Direction, GET_DESCRIPTOR, GET_STATUS, Recipient, RequestKind, RequestType,
+    SET_FEATURE, SetupPacket,
+};
 
 /// The hub class code (USB 2.0 section 11.23.1): `bDeviceClass` of a hub's device descriptor and
 /// `bInterfaceClass` of its interface.
@@ -74,12 +77,6 @@ pub const MAXIMUM_HUB_DESCRIPTOR_BYTES: u16 = 7 + 32 + 32;
 /// 11.24.2.7): the status word, then the change word.
 pub const STATUS_BYTES: usize = 4;
 
-/// The class request `GET_STATUS` (USB 2.0 Table 11-16).
-pub const GET_STATUS: u8 = 0;
-/// The class request `CLEAR_FEATURE` (USB 2.0 Table 11-16).
-pub const CLEAR_FEATURE: u8 = 1;
-/// The class request `SET_FEATURE` (USB 2.0 Table 11-16).
-pub const SET_FEATURE: u8 = 3;
 /// The class request `CLEAR_TT_BUFFER` (USB 2.0 Table 11-16, section 11.24.2.3), named for the
 /// transaction translator step this crate leaves for later. No function here builds it.
 #[doc(alias = "CLEAR_TT_BUFFER")]
@@ -294,8 +291,8 @@ pub struct Hub {
     pub interface: u8,
     /// `bInterfaceProtocol` at alternate setting 0: [`PROTOCOL_FULL_SPEED_HUB`] or
     /// [`PROTOCOL_SINGLE_TRANSACTION_TRANSLATOR`]. A hub with a translator per port offers
-    /// [`PROTOCOL_MULTIPLE_TRANSACTION_TRANSLATORS`] at alternate setting 1, which this crate does
-    /// not select.
+    /// [`PROTOCOL_MULTIPLE_TRANSACTION_TRANSLATORS`] at alternate setting 1, which
+    /// [`SetupPacket::set_interface`] selects and this crate does not choose.
     pub protocol: u8,
     /// The status change endpoint's number and direction (`0x81` for endpoint 1 `IN`). The
     /// reserved bits 6:4 of `bEndpointAddress` are cleared.

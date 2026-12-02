@@ -25,10 +25,9 @@ USB 2.0 specification, which every device speaks:
   `bMaxPacketSize0` from the first eight bytes of its device descriptor
   (`control_packet_size_code`) and turns it into bytes for a given speed. `StringDescriptor` reads
   a string descriptor as UTF-16 code units.
-- `request` builds the standard setup packets `GET_DESCRIPTOR` (of any descriptor, and of a
-  string in a given language), `SET_ADDRESS` and `SET_CONFIGURATION`. Each carries a typed
-  `bmRequestType` from which a class builds its own requests, and a setup packet turns into its
-  eight wire bytes and back.
+- `request` builds most of chapter 9's setup packets and reads `GET_STATUS` replies
+  (`DeviceStatus`, `EndpointStatus`). A class builds its own from a typed `bmRequestType`, and each
+  packet turns into its eight wire bytes and back.
 - `device_state` tracks where a device stands in the six states of chapter 9: attached, powered,
   default, address, configured and suspended. An event is power on or off, a reset, an
   acknowledged `SET_ADDRESS` or `SET_CONFIGURATION`, a suspend or a resume.
@@ -196,10 +195,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## What is proven
 
-Thirty-three [Kani](https://github.com/model-checking/kani) harnesses: seventeen in
+Thirty-four [Kani](https://github.com/model-checking/kani) harnesses: eighteen in
 `src/verification.rs`, and each later module's in a `verification` module at the end of its own
-file. Each proof holds for every input up to the bound it names. Five are about the descriptors of
-chapter 9:
+file. Each proof holds for every input up to the bound it names. Six are about chapter 9's
+descriptors and status replies:
 
 - `the_header_parsers_are_total`: for every byte string of up to 20 bytes, the device descriptor,
   configuration header, interface descriptor and endpoint descriptor parsers and
@@ -219,6 +218,8 @@ chapter 9:
 - `the_device_descriptor_parser_is_total_and_reads_each_field_from_its_byte`: for every byte
   string of up to 20 bytes, `DeviceDescriptor::parse` never panics, accepts only a whole device
   descriptor, and reads each field from the byte USB 2.0 Table 9-8 gives it.
+- `the_standard_status_parsers_are_total_and_read_only_defined_bits`: for replies of up to
+  three bytes, neither status parser panics or takes a reserved bit.
 
 Three are about enumeration. Each drives the plan at any speed, any address from 1 to 127, with or
 without strings, through up to nine steps, each answered by up to 20 bytes the solver chooses:
@@ -271,13 +272,13 @@ rustup target add x86_64-unknown-none aarch64-unknown-none-softfloat riscv64imac
 cargo build --lib --target x86_64-unknown-none   # also aarch64-unknown-none-softfloat, riscv64imac-unknown-none-elf
 ```
 
-Run `rustup target add` once, before the first bare-metal build. Without it, that build stops with
-`can't find crate for core`. The tests run on the host in a fraction of a second.
+Without `rustup target add`, the first bare-metal build stops with `can't find crate for core`. The
+tests run on the host in a fraction of a second.
 
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all thirty-three harnesses. On a Linux `x86_64` host that takes about 20
+crate's directory, runs all thirty-four harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
@@ -359,7 +360,7 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   interface. It refuses network functions and vendor serial chips. Of the notifications, it reads
   only `SERIAL_STATE`.
 - The transport, not the commands: the crate builds and checks the wrappers around a command and
-  reads no SCSI. Reset recovery's halt clearing, and retries, are the caller's.
+  reads no SCSI. Reset recovery and retries are the caller's.
 
 The references are the USB 2.0 and 3.2 specifications for the descriptors and requests, and the HID
 1.11 specification and Usage Tables 1.5 for the boot keyboard, the boot mouse and any human
