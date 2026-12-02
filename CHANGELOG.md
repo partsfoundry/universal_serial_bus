@@ -3,7 +3,7 @@
 Dates are UTC. One line per release, what changed and why, so a reader of the diff has the
 sentence beside it.
 
-## Unreleased
+## 0.1.0-pre.1
 
 - First version.
 - `enumeration` holds the plan a host follows to enumerate any device. `Enumeration` builds each
@@ -47,8 +47,8 @@ sentence beside it.
   `SetupPacket::parse`.
 - `DeviceDescriptor` carries the subclass, protocol, device release and three string indexes, and
   `ConfigurationHeader` the attributes and maximum power code.
-- `Descriptors` walks a configuration one descriptor at a time, and `find_boot_keyboard` walks with
-  it, so a caller looking for a mouse or a hub reuses the proven walk.
+- `Descriptors` walks a configuration one descriptor at a time, and `ConfigurationWalk` is built
+  on it, so a caller looking for a mouse or a hub reuses the proven walk.
 - Every fallible function documents its errors, every public function has an example, and the
   README is the crate page.
 - The package ships only the source, the README, the changelog and the licenses.
@@ -88,7 +88,7 @@ sentence beside it.
   those eight before it knows the packet size. It checks the length and type first.
 - `changes` reads a modifier usage in a key slot as that modifier. One key given as a bit and a
   usage now yields one press, not two.
-- The BUGS entry and `find_boot_keyboard` state which endpoint the walk answers.
+- The README's BUGS section and `find_boot_keyboard` state which endpoint the walk answers.
 - The `SET_IDLE` and `SET_PROTOCOL` texts follow the Human Interface Device (HID) class
   definition 1.11. The report parser says why it skips byte 1.
 - The README states how to fuzz and how Rust 1.84 fails. It lists every Kani warning.
@@ -99,10 +99,41 @@ sentence beside it.
   through address.
 - The `hub` class module reads a USB 2.0 hub from chapter 11: the hub descriptor, the hub's and a
   port's status and change bits, and the status change bitmap. It finds the status change endpoint
-  with `find_hub` and builds the class requests a host sends a hub. Its refusals are `HubError`, and it
-  refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the bitmap
-  reader never past the port count and the match an interrupt `IN`. The configuration fuzz target
+  with `find_hub` and builds the class requests a host sends a hub. Its refusals are `HubError` for
+  the configuration and the descriptor, `StatusReplyError` for a status reply and
+  `StatusChangeBitmapError` for the bitmap, so each entry point names only the refusals it can
+  return. It refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the
+  bitmap reader never past the port count and the match an interrupt `IN`.
+- The `hub` module brings a port up as well as reading it. `power_on_every_port` powers a hub's
+  ports. `PortConnection` (`new`, `changed`, `port`, `next_action`, `consume`, with `PortAction`,
+  `PortProgress` and `PortConnectionError`) debounces a connection, resets the port, and waits for
+  the reset to end and the device to recover, clearing every change bit on the way. A host thus
+  follows chapter 11's timing without writing it. The timing constants are
+  `CONNECTION_DEBOUNCE_MILLISECONDS`, `DEBOUNCE_TIMEOUT_MILLISECONDS`, `RESET_POLL_MILLISECONDS`,
+  `RESET_TIMEOUT_MILLISECONDS` and `RESET_RECOVERY_MILLISECONDS`. Each comes from USB 2.0 or
+  OpenBSD, except the debounce limit of ten intervals, which is the crate's own. A
+  fourth harness proves each step of the plan total and in bounds. The configuration fuzz target
   reaches it too.
+- `ReportField::usages` yields every usage of a field in item order, as a `Usages` iterator that
+  expands each `Usage Minimum` to `Usage Maximum` range as the caller reads it. A field may mix
+  single usages and ranges and carry any number of either. `ReportField<'a>` and `MainItem<'a>`
+  borrow the descriptor for it. `usage_minimum`, `usage_maximum`, `MAXIMUM_USAGES` and
+  `ReportDescriptorError::TooManyUsages` are gone. The parser refuses a maximum with no minimum
+  (`UsageMaximumWithoutMinimum`) and a minimum with no maximum (`UsageMinimumWithoutMaximum`).
+  It also refuses a maximum below its minimum (`UsageMaximumBelowMinimum`), which it accepted
+  before, and a range across two usage pages (`UsageRangeAcrossPages`).
+- `CommandBlockWrapper::new` refuses an empty command block, or one past 16 bytes, as a
+  `CommandBlockError`, and takes its logical unit as a `LogicalUnit`, a number from 0 to 15.
+  `maximum_logical_unit` answers a `LogicalUnit`, or a `MaximumLogicalUnitError` that names a reply
+  of the wrong length or a number above 15. Each answered `None` for several causes before.
+- `set_control_line_state` takes `ControlLines`, which names data terminal ready and request to
+  send, in place of two bare flags.
+- `human_interface_device::Item` is non-exhaustive, so a later release can add a field.
+- `hub::PortChange` is non-exhaustive, so a later release can add `C_PORT_L1` from the Link
+  Power Management addendum without breaking a caller, and `PortChange::ALL` is gone:
+  `PortStatus::changes` yields every change a port has set. Each change names its bit and its
+  clear selector, 16 to 20, rather than counting them from its place in the list. `StatusChange`
+  stays exhaustive, since a bitmap bit is the hub or a port and nothing else.
 
 ## BUGS
 

@@ -12,10 +12,14 @@
 //! A device found behind a port is enumerated the way any device is: after the port is reset and
 //! enabled, the device answers at address 0, and the host follows the plan of
 //! [`crate::enumeration`] at the speed [`PortStatus::speed`] names. This module holds only what
-//! chapter 11 adds.
+//! chapter 11 adds, including the timing that brings a port to that point. [`power_on_every_port`]
+//! powers the ports. [`PortConnection`] takes one port from a connection through the debounce, the
+//! reset and the reset recovery, and names each request and each wait for the host to carry out.
 //!
 //! Every byte this module parses came from a hub a stranger plugged in, so each parser checks the
-//! length before it reads and refuses with a [`HubError`] that names what was wrong. Bits the
+//! length before it reads and refuses with an error that names what was wrong. The error is a
+//! [`HubError`] for the configuration and the hub descriptor, a [`StatusReplyError`] for a
+//! `GET_STATUS` reply and a [`StatusChangeBitmapError`] for the status change bitmap. Bits the
 //! specification reserves are refused too, rather than read as something they are not.
 //!
 //! # What this module leaves out
@@ -26,8 +30,8 @@
 //! full-speed or low-speed device's traffic through a transaction translator, which this module
 //! names and does not drive: [`Hub::protocol`] says how many translators the hub has,
 //! [`HubDescriptor::transaction_translator_think_time_bit_times`] how long each needs between
-//! transactions, and [`PortStatus::speed`] which devices need one. Power budgeting and the timing
-//! of resets and power-on are the host's.
+//! transactions, and [`PortStatus::speed`] which devices need one. Power budgeting is the host's,
+//! and so is keeping time: [`PortConnection`] says how long to wait, and the host waits.
 
 use core::num::NonZeroU8;
 
@@ -123,9 +127,14 @@ const PORT_CHANGE_DEFINED: u16 = 0x001f;
 /// reserved.
 const HUB_STATUS_DEFINED: u16 = 0x0003;
 
-/// **Why a hub's descriptor, status reply or status change bitmap was refused.** Each names the fact
-/// a person at the bench needs, because "the devices behind the hub do not work" is the report a
-/// driver would otherwise produce for all of them.
+/// **Why a configuration offered no usable hub, or a hub's descriptor was refused**, from
+/// [`find_hub`] and [`HubDescriptor::parse`]. Each names the fact a person at the bench needs,
+/// because "the devices behind the hub do not work" is the report a driver would otherwise produce
+/// for all of them. A refused status reply is a [`StatusReplyError`], and a refused status change
+/// bitmap a [`StatusChangeBitmapError`]: each entry point refuses only with what it can return.
+/// OpenBSD's hub driver meets the three apart too (`sys/dev/usb/uhub.c`): the descriptor once in
+/// `uhub_attach`, the bitmap in `uhub_intr`, and each port's status reply in `uhub_explore` and
+/// again in `uhub_port_connect`.
 ///
 /// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
 /// arm and a pattern on a variant's fields ends in `..`.
@@ -141,35 +150,6 @@ pub enum HubError {
     SuperSpeedHub,
     /// The hub descriptor declares zero ports. No hub has none.
     NoPorts,
-    /// A `GET_STATUS` reply shorter than its four bytes.
-    StatusTruncated,
-    /// A `GET_STATUS` reply sets a bit the specification reserves, in the status word, the change
-    /// word or both. Both words are given as the hub sent them.
-    #[non_exhaustive]
-    ReservedStatusBits {
-        /// The first word of the reply, `wHubStatus` or `wPortStatus`.
-        status: u16,
-        /// The second word of the reply, `wHubChange` or `wPortChange`.
-        change: u16,
-    },
-    /// The status change bitmap holds fewer bytes than one bit for the hub and one for each port
-    /// needs.
-    #[non_exhaustive]
-    BitmapTruncated {
-        /// How many bytes arrived.
-        received_bytes: u8,
-        /// How many the hub's port count needs.
-        bitmap_bytes: u8,
-    },
-    /// The status change bitmap sets a bit past the hub's last port, naming a port the hub does
-    /// not have.
-    #[non_exhaustive]
-    PortPastCount {
-        /// The port the bit names.
-        port: u8,
-        /// How many ports the hub descriptor declares.
-        ports: u8,
-    },
     /// The configuration has no interface of class 9, subclass 0 at alternate setting 0.
     NoHub,
     /// The hub interface has no interrupt `IN` endpoint that can carry a bitmap, so the hub
@@ -197,23 +177,6 @@ impl core::fmt::Display for HubError {
             Self::Descriptor(refusal) => refusal.fmt(f),
             Self::SuperSpeedHub => f.write_str("a USB 3 hub descriptor, which is not read here"),
             Self::NoPorts => f.write_str("hub descriptor declares no ports"),
-            Self::StatusTruncated => f.write_str("status reply shorter than its four bytes"),
-            Self::ReservedStatusBits { status, change } => write!(
-                f,
-                "status reply sets reserved bits: status {status:#06x}, change {change:#06x}"
-            ),
-            Self::BitmapTruncated {
-                received_bytes,
-                bitmap_bytes,
-            } => write!(
-                f,
-                "status change bitmap of {received_bytes} bytes is shorter than the \
-                 {bitmap_bytes} bytes its ports need"
-            ),
-            Self::PortPastCount { port, ports } => write!(
-                f,
-                "status change bitmap names port {port} of a hub with {ports} ports"
-            ),
             Self::NoHub => f.write_str("no hub interface in the configuration"),
             Self::NoInterruptIn { interface } => {
                 write!(f, "hub interface {interface} has no interrupt in endpoint")
@@ -225,6 +188,98 @@ impl core::fmt::Display for HubError {
 /// A chapter 9 refusal prints as its own refusal, so `source` is `None` for every variant and the
 /// message is not printed twice.
 impl core::error::Error for HubError {}
+
+/// **Why a hub's or a port's `GET_STATUS` reply was refused**, from [`PortStatus::parse`] and
+/// [`HubStatus::parse`].
+///
+/// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
+/// arm and a pattern on a variant's fields ends in `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StatusReplyError {
+    /// The reply is shorter than its four bytes.
+    #[non_exhaustive]
+    Truncated {
+        /// How many bytes arrived.
+        received_bytes: usize,
+    },
+    /// The reply sets a bit the specification reserves, in the status word, the change word or
+    /// both. Both words are given as the hub sent them.
+    #[non_exhaustive]
+    ReservedBits {
+        /// The first word of the reply, `wHubStatus` or `wPortStatus`.
+        status: u16,
+        /// The second word of the reply, `wHubChange` or `wPortChange`.
+        change: u16,
+    },
+}
+
+/// One line in lower case with no closing period, naming the fields a variant carries.
+impl core::fmt::Display for StatusReplyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Truncated { received_bytes } => write!(
+                f,
+                "status reply of {received_bytes} bytes is shorter than its four bytes"
+            ),
+            Self::ReservedBits { status, change } => write!(
+                f,
+                "status reply sets reserved bits: status {status:#06x}, change {change:#06x}"
+            ),
+        }
+    }
+}
+
+/// Neither variant wraps another refusal, so `source` is `None`.
+impl core::error::Error for StatusReplyError {}
+
+/// **Why a status change bitmap was refused**, from [`HubDescriptor::status_changes`].
+///
+/// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
+/// arm and a pattern on a variant's fields ends in `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StatusChangeBitmapError {
+    /// The bitmap holds fewer bytes than one bit for the hub and one for each port needs.
+    #[non_exhaustive]
+    Truncated {
+        /// How many bytes arrived.
+        received_bytes: usize,
+        /// How many the hub's port count needs.
+        bitmap_bytes: usize,
+    },
+    /// The bitmap sets a bit past the hub's last port, naming a port the hub does not have.
+    #[non_exhaustive]
+    PortPastCount {
+        /// The port the bit names.
+        port: u8,
+        /// How many ports the hub descriptor declares.
+        ports: u8,
+    },
+}
+
+/// One line in lower case with no closing period, naming the field a variant carries.
+impl core::fmt::Display for StatusChangeBitmapError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Truncated {
+                received_bytes,
+                bitmap_bytes,
+            } => write!(
+                f,
+                "status change bitmap of {received_bytes} bytes is shorter than the \
+                 {bitmap_bytes} bytes its ports need"
+            ),
+            Self::PortPastCount { port, ports } => write!(
+                f,
+                "status change bitmap names port {port} of a hub with {ports} ports"
+            ),
+        }
+    }
+}
+
+/// Neither variant wraps another refusal, so `source` is `None`.
+impl core::error::Error for StatusChangeBitmapError {}
 
 /// **A hub, and where its status changes arrive.** Everything the driver needs to configure the
 /// hub and the host controller's endpoint. Only [`find_hub`] builds one, so every value describes
@@ -603,9 +658,9 @@ impl HubDescriptor {
     ///
     /// # Errors
     ///
-    /// [`HubError::BitmapTruncated`] when `bitmap` holds fewer than
-    /// [`HubDescriptor::status_change_bytes`] bytes, and [`HubError::PortPastCount`] when a bit
-    /// past the last port is set.
+    /// [`StatusChangeBitmapError::Truncated`] when `bitmap` holds fewer than
+    /// [`HubDescriptor::status_change_bytes`] bytes, and
+    /// [`StatusChangeBitmapError::PortPastCount`] when a bit past the last port is set.
     ///
     /// # Examples
     ///
@@ -613,9 +668,9 @@ impl HubDescriptor {
     ///
     /// ```
     /// use core::num::NonZeroU8;
-    /// use universal_serial_bus_host::hub::{HubDescriptor, HubError, StatusChange};
+    /// use universal_serial_bus_host::hub::{HubDescriptor, StatusChange};
     ///
-    /// # fn main() -> Result<(), HubError> {
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let hub = HubDescriptor::parse(&[10, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff])?;
     /// let mut changes = hub.status_changes(&[0x08, 0x00])?;
     /// assert_eq!(changes.next(), NonZeroU8::new(3).map(StatusChange::Port));
@@ -623,18 +678,21 @@ impl HubDescriptor {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn status_changes<'a>(&self, bitmap: &'a [u8]) -> Result<StatusChanges<'a>, HubError> {
+    pub fn status_changes<'a>(
+        &self,
+        bitmap: &'a [u8],
+    ) -> Result<StatusChanges<'a>, StatusChangeBitmapError> {
         let bytes = self.status_change_bytes();
         let Some(bitmap) = bitmap.get(..bytes) else {
-            return Err(HubError::BitmapTruncated {
-                received_bytes: bitmap.len() as u8,
-                bitmap_bytes: bytes as u8,
+            return Err(StatusChangeBitmapError::Truncated {
+                received_bytes: bitmap.len(),
+                bitmap_bytes: bytes,
             });
         };
         let last = bitmap[bytes - 1];
         let past = last & !((2u16 << (self.ports % 8)) - 1) as u8;
         if past != 0 {
-            return Err(HubError::PortPastCount {
+            return Err(StatusChangeBitmapError::PortPastCount {
                 port: ((bytes - 1) * 8) as u8 + past.trailing_zeros() as u8,
                 ports: self.ports,
             });
@@ -698,21 +756,25 @@ fn status_words(
     bytes: &[u8],
     defined_status: u16,
     defined_change: u16,
-) -> Result<(u16, u16), HubError> {
+) -> Result<(u16, u16), StatusReplyError> {
     if bytes.len() < STATUS_BYTES {
-        return Err(HubError::StatusTruncated);
+        return Err(StatusReplyError::Truncated {
+            received_bytes: bytes.len(),
+        });
     }
     let status = u16::from_le_bytes([bytes[0], bytes[1]]);
     let change = u16::from_le_bytes([bytes[2], bytes[3]]);
     if status & !defined_status != 0 || change & !defined_change != 0 {
-        return Err(HubError::ReservedStatusBits { status, change });
+        return Err(StatusReplyError::ReservedBits { status, change });
     }
     Ok((status, change))
 }
 
 /// **A change bit of a port** (USB 2.0 Table 11-22): each stays set until the host clears it with
-/// [`clear_port_change`].
+/// [`clear_port_change`]. A later release may add a change, such as `C_PORT_L1` from the Link
+/// Power Management addendum to USB 2.0, so a `match` on it ends in a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PortChange {
     /// `C_PORT_CONNECTION`, bit 0: a device was plugged in or unplugged.
     Connection,
@@ -727,8 +789,8 @@ pub enum PortChange {
 }
 
 impl PortChange {
-    /// Every change, in bit order.
-    pub const ALL: [PortChange; 5] = [
+    /// Every change this release reads, in bit order, for [`PortStatus::changes`].
+    pub(crate) const DEFINED: [PortChange; 5] = [
         PortChange::Connection,
         PortChange::Enable,
         PortChange::Suspend,
@@ -738,12 +800,27 @@ impl PortChange {
 
     /// The change's bit in `wPortChange` (USB 2.0 Table 11-22).
     const fn bit(self) -> u16 {
-        1 << self as u16
+        match self {
+            PortChange::Connection => 0x0001,
+            PortChange::Enable => 0x0002,
+            PortChange::Suspend => 0x0004,
+            PortChange::OverCurrent => 0x0008,
+            PortChange::Reset => 0x0010,
+        }
     }
 
-    /// The feature selector that clears it (USB 2.0 Table 11-17): 16 to 20, in bit order.
+    /// The feature selector that clears it (USB 2.0 Table 11-17), each named rather than counted
+    /// from the bit: the selectors run 16 to 20 for these five, and `C_PORT_L1`, bit 5 of
+    /// `wPortChange` once that change is read, takes selector 23, past the two selectors
+    /// `PORT_TEST` and `PORT_INDICATOR` hold.
     const fn selector(self) -> u16 {
-        16 + self as u16
+        match self {
+            PortChange::Connection => 16,
+            PortChange::Enable => 17,
+            PortChange::Suspend => 18,
+            PortChange::OverCurrent => 19,
+            PortChange::Reset => 20,
+        }
     }
 }
 
@@ -763,8 +840,8 @@ impl PortStatus {
     ///
     /// # Errors
     ///
-    /// [`HubError::StatusTruncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
-    /// [`HubError::ReservedStatusBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
+    /// [`StatusReplyError::ReservedBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
     /// `wPortChange` sets a bit above 4.
     ///
     /// # Examples
@@ -772,16 +849,16 @@ impl PortStatus {
     /// QEMU's `usb-hub` just after a keyboard was plugged into a powered port:
     ///
     /// ```
-    /// use universal_serial_bus_host::hub::{HubError, PortChange, PortStatus};
+    /// use universal_serial_bus_host::hub::{PortChange, PortStatus, StatusReplyError};
     ///
-    /// # fn main() -> Result<(), HubError> {
+    /// # fn main() -> Result<(), StatusReplyError> {
     /// let port = PortStatus::parse(&[0x01, 0x01, 0x01, 0x00])?;
     /// assert!(port.is_connected() && port.is_powered() && !port.is_enabled());
     /// assert!(port.has_changed(PortChange::Connection));
     /// # Ok(())
     /// # }
     /// ```
-    pub fn parse(bytes: &[u8]) -> Result<PortStatus, HubError> {
+    pub fn parse(bytes: &[u8]) -> Result<PortStatus, StatusReplyError> {
         let (status, change) = status_words(bytes, PORT_STATUS_DEFINED, PORT_CHANGE_DEFINED)?;
         Ok(PortStatus { status, change })
     }
@@ -959,7 +1036,7 @@ impl PortStatus {
     /// ```
     pub fn changes(&self) -> impl Iterator<Item = PortChange> + use<> {
         let port = *self;
-        PortChange::ALL
+        PortChange::DEFINED
             .into_iter()
             .filter(move |change| port.has_changed(*change))
     }
@@ -1000,21 +1077,21 @@ impl HubStatus {
     ///
     /// # Errors
     ///
-    /// [`HubError::StatusTruncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
-    /// [`HubError::ReservedStatusBits`] when either word sets a bit above 1.
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
+    /// [`StatusReplyError::ReservedBits`] when either word sets a bit above 1.
     ///
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus_host::hub::{HubError, HubStatus};
+    /// use universal_serial_bus_host::hub::{HubStatus, StatusReplyError};
     ///
-    /// # fn main() -> Result<(), HubError> {
+    /// # fn main() -> Result<(), StatusReplyError> {
     /// let hub = HubStatus::parse(&[0, 0, 0, 0])?; // QEMU's `usb-hub`, all quiet
     /// assert!(!hub.is_local_power_lost() && !hub.is_over_current());
     /// # Ok(())
     /// # }
     /// ```
-    pub fn parse(bytes: &[u8]) -> Result<HubStatus, HubError> {
+    pub fn parse(bytes: &[u8]) -> Result<HubStatus, StatusReplyError> {
         let (status, change) = status_words(bytes, HUB_STATUS_DEFINED, HUB_STATUS_DEFINED)?;
         Ok(HubStatus { status, change })
     }
@@ -1265,677 +1342,465 @@ pub const fn clear_port_change(port: NonZeroU8, change: PortChange) -> SetupPack
     }
 }
 
-#[cfg(test)]
-mod tests {
-    extern crate std;
-    use std::string::ToString;
-    use std::vec::Vec;
+/// **How long a connection must hold still before the host resets the port**: 100 milliseconds,
+/// the attach debounce interval `TATTDB` (USB 2.0 section 7.1.7.3). The interval starts when the
+/// host learns of the connection and starts again after a disconnect.
+///
+/// [`PortConnection`] reads the port's status once at each end of the interval. Nothing between
+/// is missed: the hub sets `C_PORT_CONNECTION` on any change of the connection (USB 2.0 section
+/// 11.24.2.7.2.1) and keeps it set until the host clears it, so one read at the end shows any
+/// disconnect within the interval.
+pub const CONNECTION_DEBOUNCE_MILLISECONDS: u16 = 100;
+/// **How long [`PortConnection`] waits for a connection to hold still** before it gives up: one
+/// second, ten debounce intervals. The specification sets no limit, and neither OpenBSD nor
+/// FreeBSD bounds a debounce, since each waits once and then resets. Ten tries is the bound
+/// OpenBSD's `usbd_reset_port` (`sys/dev/usb/usb_subr.c`) gives a reset.
+pub const DEBOUNCE_TIMEOUT_MILLISECONDS: u16 = 1000;
+/// **How often [`PortConnection`] reads a port's status while the hub resets it**: every 10
+/// milliseconds, the shortest reset a hub drives, which USB 2.0 section 7.1.7.5 names `TDRST`, so
+/// the first read comes no earlier than a reset can end.
+pub const RESET_POLL_MILLISECONDS: u16 = 10;
+/// **How long [`PortConnection`] waits for a hub to end a port's reset** before it gives up: 500
+/// milliseconds, the ten reads of OpenBSD's `usbd_reset_port` (`sys/dev/usb/usb_subr.c`), each
+/// `USB_PORT_RESET_DELAY` of 50 milliseconds (`sys/dev/usb/usb.h`) after the last; NetBSD's is the
+/// same. A hub drives the reset for 10 to 20 milliseconds, the `TDRST` of USB 2.0 section 11.5.1.5
+/// and Table 7-13, so this leaves room for a slow hub and a slow host.
+pub const RESET_TIMEOUT_MILLISECONDS: u16 = 500;
+/// **How long a device may take to recover from a reset** before the host sends it a request:
+/// 250 milliseconds, OpenBSD's `USB_PORT_RESET_RECOVERY` (`sys/dev/usb/usb.h`).
+///
+/// The specification asks for at least 10 milliseconds (`TRSTRCY`, USB 2.0 sections 7.1.7.5 and
+/// 9.2.6.2). OpenBSD keeps that value under `#if 0` and uses 250 to allow for devices that do not
+/// conform. That is the same branch of the header [`RESET_TIMEOUT_MILLISECONDS`] comes from.
+/// NetBSD and FreeBSD wait 20 milliseconds.
+pub const RESET_RECOVERY_MILLISECONDS: u16 = 250;
 
-    use super::*;
+/// **Power on every port of a hub**: `SetPortFeature(PORT_POWER)` for ports 1 to
+/// [`HubDescriptor::ports`], in order (USB 2.0 section 11.11). After the last, the host waits
+/// [`HubDescriptor::power_on_to_power_good_milliseconds`] before it reads a port's status. A hub
+/// that switches no power, or switches all its ports together, accepts the request on each port
+/// all the same (USB 2.0 section 11.24.2.13), so the host sends it to every hub.
+///
+/// # Examples
+///
+/// QEMU's `usb-hub`, with eight ports:
+///
+/// ```
+/// use universal_serial_bus_host::hub::{HubDescriptor, power_on_every_port};
+///
+/// let hub = HubDescriptor::parse(&[10, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff]).unwrap();
+/// let requests: Vec<_> = power_on_every_port(&hub).map(|p| p.to_le_bytes()).collect();
+/// assert_eq!(requests.len(), 8);
+/// assert_eq!(requests[7], [0x23, 3, 8, 0, 8, 0, 0, 0]);
+/// ```
+#[doc(alias = "PORT_POWER")]
+pub fn power_on_every_port(
+    descriptor: &HubDescriptor,
+) -> impl Iterator<Item = SetupPacket> + use<> {
+    (1..=descriptor.ports)
+        .filter_map(NonZeroU8::new)
+        .map(|port| set_port_feature(port, PortFeature::Power))
+}
 
-    // The fixtures below were captured from QEMU 10.2.1's `usb-hub`, attached behind the PIIX3
-    // UHCI controller of `-machine pc` and enumerated by Linux 7.0. The bytes come from a usbmon
-    // text trace of that session: the hub was plugged in, then a `usb-kbd` was plugged into its
-    // port 3 and unplugged again. Each fixture quotes the usbmon line it was read from, with the
-    // URB tag and timestamp left out.
+/// **What [`PortConnection::next_action`] asks the host to do.**
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortAction {
+    /// Send this request to the hub's control endpoint, then hand the data stage's bytes to
+    /// [`PortConnection::consume`]: the four bytes of a [`get_port_status`], or none for the
+    /// requests that carry no data stage.
+    Request(SetupPacket),
+    /// Wait this many milliseconds, then call [`PortConnection::consume`] with no bytes.
+    Wait {
+        /// How long to wait.
+        milliseconds: u16,
+    },
+}
 
-    /// The hub's configuration: `C Ci:1:002:0 0 25 = 09021900 010100e0 00090400 00010900
-    /// 00000705 81030200 ff`.
-    const QEMU_USB_HUB_CONFIGURATION: [u8; 25] = [
-        9, 2, 25, 0, 1, 1, 0, 0xe0, 0, // configuration 1, self-powered and remote wakeup
-        9, 4, 0, 0, 1, 9, 0, 0, 0, // interface 0: hub, full speed, one endpoint
-        7, 5, 0x81, 3, 2, 0, 0xff, // endpoint 1 IN, interrupt, 2 bytes, bInterval 255
-    ];
+/// **What [`PortConnection::consume`] answers**: the plan with its next action, or how the port
+/// ended.
+///
+/// A later release may report how a port ended in a new way, such as a change read during a
+/// debounce or a reset, so a `match` on it ends in a wildcard arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "the plan continues only through the value `Continue` carries"]
+#[non_exhaustive]
+pub enum PortProgress {
+    /// Carry out the returned plan's [`PortConnection::next_action`].
+    Continue(PortConnection),
+    /// The port is reset and enabled and the reset recovery time has passed: a device at `speed`
+    /// answers at address 0, and the host enumerates it. A plan started with
+    /// [`PortConnection::changed`] ends here only after a connection change, so a device the host
+    /// had on this port is gone and the host tears it down first.
+    Enabled {
+        /// The device's speed, as the port's status reports it.
+        speed: Speed,
+    },
+    /// Nothing is plugged into the port, or the device was unplugged before its port was enabled.
+    /// Every change bit the port reported is cleared. A device the host had on this port is gone.
+    Empty,
+    /// A status change that was not a connection change, such as the end of a suspend, an
+    /// over-current or the hub disabling the port: the change bits are cleared, and the status is
+    /// as the hub reported it before they were. The plan does not say whether the device is still
+    /// usable, so the host reads the status. A port the hub disabled (`C_PORT_ENABLE` with the
+    /// port no longer enabled, USB 2.0 section 11.24.2.7.2.2) has lost its device: the host tears
+    /// it down, and may start a new plan with [`PortConnection::new`]. A port the hub no longer
+    /// powers, as after an over-current, has lost its device too, and the host powers it again
+    /// before it starts a new plan.
+    OtherChange(PortStatus),
+}
 
-    /// The hub descriptor, asked for with `S Ci:1:002:0 s a0 06 2900 0000 000f 15 <` and
-    /// answered with `C Ci:1:002:0 0 10 = 0a29080a 00010000 00ff`: eight ports, so the
-    /// `PortPwrCtrlMask` that should follow `DeviceRemovable` is one byte short.
-    const QEMU_USB_HUB_DESCRIPTOR: [u8; 10] = [0x0a, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff];
+/// **Why a port could not be brought up.** A later release may add a refusal, so a `match` on
+/// it ends in a wildcard arm.
+///
+/// The plan clears each change bit it reads before it decides. So after any refusal but a refused
+/// status reply, the hub does not name the port again for the changes it reported.
+///
+/// After [`PortConnectionError::ResetTimedOut`] the port may be enabled, with a device answering
+/// at address 0, or the hub may still be resetting it. After
+/// [`PortConnectionError::ConnectionUnstable`] the port may be enabled too, when the connection
+/// changed as a reset ended and the debounce that followed never held still. After
+/// [`PortConnectionError::NotEnabled`] read while `PORT_RESET` still showed the port resetting,
+/// the hub may yet enable it. After any of the three, before the host resets another port, it
+/// disables this one with [`clear_port_feature`] and [`PortFeature::Enable`]. To try the port
+/// again, the host starts a new plan with [`PortConnection::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PortConnectionError {
+    /// A `GET_STATUS` reply was refused.
+    Status(StatusReplyError),
+    /// The port has no power. Power it with [`power_on_every_port`] first.
+    NotPowered,
+    /// The connection did not hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`] within
+    /// [`DEBOUNCE_TIMEOUT_MILLISECONDS`].
+    ConnectionUnstable,
+    /// The hub did not report the end of the reset (`C_PORT_RESET`) within
+    /// [`RESET_TIMEOUT_MILLISECONDS`]. It may still be resetting the port, or it may have enabled
+    /// the port without setting the bit.
+    ResetTimedOut,
+    /// The hub ended the reset without enabling the port, which it does when the device does not
+    /// answer the reset as a device of any speed should.
+    NotEnabled,
+}
 
-    /// A usbmon setup line, `bmRequestType bRequest wValue wIndex wLength` in hexadecimal, as the
-    /// eight bytes of the setup packet.
-    fn usbmon_setup(line: &str) -> [u8; 8] {
-        let words: Vec<u16> = line
-            .split(' ')
-            .map(|word| u16::from_str_radix(word, 16).unwrap())
-            .collect();
-        let [request_type, request, value, index, length] = words[..] else {
-            panic!("{line}");
-        };
-        let mut bytes = [request_type as u8, request as u8, 0, 0, 0, 0, 0, 0];
-        bytes[2..4].copy_from_slice(&value.to_le_bytes());
-        bytes[4..6].copy_from_slice(&index.to_le_bytes());
-        bytes[6..8].copy_from_slice(&length.to_le_bytes());
-        bytes
-    }
-
-    fn port(number: u8) -> NonZeroU8 {
-        NonZeroU8::new(number).unwrap()
-    }
-
-    fn hub_of(ports: u8) -> HubDescriptor {
-        let mut bytes = [0u8; HUB_DESCRIPTOR_MAXIMUM_BYTES as usize];
-        bytes[..3].copy_from_slice(&[
-            HUB_DESCRIPTOR_MAXIMUM_BYTES as u8,
-            HUB_DESCRIPTOR_TYPE,
-            ports,
-        ]);
-        HubDescriptor::parse(&bytes).unwrap()
-    }
-
-    #[test]
-    fn the_captured_hub_descriptor_reads_as_qemu_declares_it() {
-        let hub = HubDescriptor::parse(&QEMU_USB_HUB_DESCRIPTOR).unwrap();
-        assert_eq!(hub.ports, 8);
-        assert_eq!(hub.characteristics, 0x000a);
-        assert_eq!(hub.power_switching(), PowerSwitching::None);
-        assert_eq!(
-            hub.over_current_protection(),
-            OverCurrentProtection::Individual
-        );
-        assert!(!hub.is_compound_device());
-        assert!(!hub.has_port_indicators());
-        assert_eq!(hub.transaction_translator_think_time_bit_times(), 8);
-        assert_eq!(hub.power_on_to_power_good_code, 1);
-        assert_eq!(hub.power_on_to_power_good_milliseconds(), 2);
-        assert_eq!(hub.controller_current_milliamperes, 0);
-        assert_eq!(hub.status_change_bytes(), 2);
-        for number in 1..=8 {
-            assert_eq!(hub.is_device_removable(port(number)), Some(true));
-        }
-        assert_eq!(hub.is_device_removable(port(9)), None);
-    }
-
-    #[test]
-    fn the_captured_configuration_finds_the_status_change_endpoint() {
-        let hub = find_hub(&QEMU_USB_HUB_CONFIGURATION).unwrap();
-        assert_eq!(
-            hub,
-            Hub {
-                configuration: 1,
-                interface: 0,
-                protocol: PROTOCOL_FULL_SPEED_HUB,
-                endpoint: 0x81,
-                maximum_packet_bytes: 2,
-                interval: 0xff,
-            }
-        );
-        let descriptor = HubDescriptor::parse(&QEMU_USB_HUB_DESCRIPTOR).unwrap();
-        assert!(usize::from(hub.maximum_packet_bytes) >= descriptor.status_change_bytes());
-    }
-
-    #[test]
-    fn the_requests_match_the_captured_setup_packets() {
-        let cases: [(SetupPacket, &str); 7] = [
-            (get_hub_descriptor(15), "a0 06 2900 0000 000f"),
-            (get_hub_status(), "a0 00 0000 0000 0004"),
-            (
-                set_port_feature(port(3), PortFeature::Reset),
-                "23 03 0004 0003 0000",
-            ),
-            (
-                clear_port_change(port(3), PortChange::Connection),
-                "23 01 0010 0003 0000",
-            ),
-            (
-                clear_port_change(port(3), PortChange::Enable),
-                "23 01 0011 0003 0000",
-            ),
-            (
-                clear_port_change(port(3), PortChange::Reset),
-                "23 01 0014 0003 0000",
-            ),
-            (get_port_status(port(3)), "a3 00 0000 0003 0004"),
-        ];
-        for (packet, line) in cases {
-            assert_eq!(packet.to_le_bytes(), usbmon_setup(line), "{line}");
-        }
-        for number in 1..=8 {
-            assert_eq!(
-                set_port_feature(port(number), PortFeature::Power).to_le_bytes(),
-                usbmon_setup(&std::format!("23 03 0008 {number:04x} 0000"))
-            );
-            assert_eq!(
-                get_port_status(port(number)).to_le_bytes(),
-                usbmon_setup(&std::format!("a3 00 0000 {number:04x} 0004"))
-            );
-        }
-    }
-
-    #[test]
-    fn the_requests_qemu_was_not_sent_follow_the_tables() {
-        let two = port(2);
-        assert_eq!(
-            clear_port_feature(two, PortFeature::Enable).to_le_bytes(),
-            [0x23, 1, 1, 0, 2, 0, 0, 0]
-        );
-        assert_eq!(
-            set_port_feature(two, PortFeature::Suspend).to_le_bytes(),
-            [0x23, 3, 2, 0, 2, 0, 0, 0]
-        );
-        assert_eq!(
-            clear_port_feature(two, PortFeature::Suspend).to_le_bytes(),
-            [0x23, 1, 2, 0, 2, 0, 0, 0]
-        );
-        assert_eq!(
-            clear_port_feature(two, PortFeature::Power).to_le_bytes(),
-            [0x23, 1, 8, 0, 2, 0, 0, 0]
-        );
-        assert_eq!(
-            clear_port_change(two, PortChange::Suspend).to_le_bytes(),
-            [0x23, 1, 18, 0, 2, 0, 0, 0]
-        );
-        assert_eq!(
-            clear_port_change(two, PortChange::OverCurrent).to_le_bytes(),
-            [0x23, 1, 19, 0, 2, 0, 0, 0]
-        );
-        assert_eq!(
-            clear_hub_change(HubChange::LocalPower).to_le_bytes(),
-            [0x20, 1, 0, 0, 0, 0, 0, 0]
-        );
-        assert_eq!(
-            clear_hub_change(HubChange::OverCurrent).to_le_bytes(),
-            [0x20, 1, 1, 0, 0, 0, 0, 0]
-        );
-        assert_eq!(
-            get_hub_descriptor(HUB_DESCRIPTOR_MAXIMUM_BYTES).to_le_bytes(),
-            [0xa0, 6, 0, 0x29, 0, 0, 71, 0]
-        );
-    }
-
-    #[test]
-    fn the_captured_hub_status_is_quiet() {
-        // `C Ci:1:002:0 0 4 = 00000000`
-        let hub = HubStatus::parse(&[0, 0, 0, 0]).unwrap();
-        assert!(!hub.is_local_power_lost());
-        assert!(!hub.is_over_current());
-        assert!(!hub.has_changed(HubChange::LocalPower));
-        assert!(!hub.has_changed(HubChange::OverCurrent));
-    }
-
-    #[test]
-    fn the_captured_session_reads_step_by_step() {
-        let hub = HubDescriptor::parse(&QEMU_USB_HUB_DESCRIPTOR).unwrap();
-
-        // After `SetPortFeature(PORT_POWER)` on every port: `C Ci:1:002:0 0 4 = 00010000`.
-        let powered = PortStatus::parse(&[0x00, 0x01, 0x00, 0x00]).unwrap();
-        assert!(powered.is_powered() && !powered.is_connected());
-        assert_eq!(powered.speed(), None);
-        assert_eq!(powered.changes().count(), 0);
-
-        // The keyboard is plugged into port 3: `C Ii:1:002:1 0:128 2 = 0800`.
-        let changes: Vec<StatusChange> = hub.status_changes(&[0x08, 0x00]).unwrap().collect();
-        assert_eq!(changes, [StatusChange::Port(port(3))]);
-        // `C Ci:1:002:0 0 4 = 01010100`
-        let attached = PortStatus::parse(&[0x01, 0x01, 0x01, 0x00]).unwrap();
-        assert!(attached.is_connected() && attached.is_powered());
-        assert!(!attached.is_enabled() && !attached.is_resetting());
-        assert_eq!(attached.speed(), Some(Speed::Full));
-        assert_eq!(
-            attached.changes().collect::<Vec<_>>(),
-            [PortChange::Connection]
-        );
-
-        // After `SetPortFeature(PORT_RESET)`: `C Ci:1:002:0 0 4 = 03011200`.
-        let reset = PortStatus::parse(&[0x03, 0x01, 0x12, 0x00]).unwrap();
-        assert!(reset.is_connected() && reset.is_enabled() && !reset.is_resetting());
-        assert_eq!(
-            reset.changes().collect::<Vec<_>>(),
-            [PortChange::Enable, PortChange::Reset]
-        );
-        // After `ClearPortFeature(C_PORT_RESET)`: `C Ci:1:002:0 0 4 = 03010200`.
-        let enabled = PortStatus::parse(&[0x03, 0x01, 0x02, 0x00]).unwrap();
-        assert_eq!(enabled.changes().collect::<Vec<_>>(), [PortChange::Enable]);
-
-        // The keyboard is unplugged: `C Ii:1:002:1 0:128 2 = 0800`, then
-        // `C Ci:1:002:0 0 4 = 00010300`.
-        assert_eq!(
-            hub.status_changes(&[0x08, 0x00])
-                .unwrap()
-                .collect::<Vec<_>>(),
-            [StatusChange::Port(port(3))]
-        );
-        let detached = PortStatus::parse(&[0x00, 0x01, 0x03, 0x00]).unwrap();
-        assert!(!detached.is_connected() && !detached.is_enabled() && detached.is_powered());
-        assert_eq!(detached.speed(), None);
-        assert_eq!(
-            detached.changes().collect::<Vec<_>>(),
-            [PortChange::Connection, PortChange::Enable]
-        );
-    }
-
-    /// One of [`PortStatus`]'s questions.
-    type Predicate = fn(&PortStatus) -> bool;
-
-    #[test]
-    fn each_port_status_bit_reads_alone() {
-        let read = |status: u16| PortStatus::parse(&[status as u8, (status >> 8) as u8, 0, 0]);
-        let predicates: [(u16, Predicate); 9] = [
-            (PORT_CONNECTION, PortStatus::is_connected),
-            (PORT_ENABLE, PortStatus::is_enabled),
-            (PORT_SUSPEND, PortStatus::is_suspended),
-            (PORT_OVER_CURRENT, PortStatus::is_over_current),
-            (PORT_RESET, PortStatus::is_resetting),
-            (PORT_POWER, PortStatus::is_powered),
-            (PORT_TEST, PortStatus::is_in_test_mode),
-            (PORT_INDICATOR, PortStatus::is_indicator_set_by_host),
-            (0, |_| false),
-        ];
-        for (bit, _) in predicates {
-            let status = read(bit).unwrap();
-            for (other, predicate) in predicates {
-                assert_eq!(
-                    predicate(&status),
-                    other == bit && bit != 0,
-                    "{bit:#x} {other:#x}"
-                );
-            }
-        }
-        assert_eq!(read(PORT_LOW_SPEED).unwrap().speed(), None);
-        assert_eq!(
-            read(PORT_CONNECTION | PORT_LOW_SPEED).unwrap().speed(),
-            Some(Speed::Low)
-        );
-        assert_eq!(
-            read(PORT_CONNECTION | PORT_HIGH_SPEED).unwrap().speed(),
-            Some(Speed::High)
-        );
-        assert_eq!(
-            read(PORT_CONNECTION | PORT_LOW_SPEED | PORT_HIGH_SPEED)
-                .unwrap()
-                .speed(),
-            Some(Speed::Low)
-        );
-        for change in PortChange::ALL {
-            let bits = change.bit().to_le_bytes();
-            let status = PortStatus::parse(&[0, 0, bits[0], bits[1]]).unwrap();
-            assert_eq!(status.changes().collect::<Vec<_>>(), [change]);
-        }
-    }
-
-    #[test]
-    fn each_hub_status_bit_reads_alone() {
-        let lost = HubStatus::parse(&[1, 0, 1, 0]).unwrap();
-        assert!(lost.is_local_power_lost() && !lost.is_over_current());
-        assert!(lost.has_changed(HubChange::LocalPower));
-        assert!(!lost.has_changed(HubChange::OverCurrent));
-        let over = HubStatus::parse(&[2, 0, 2, 0]).unwrap();
-        assert!(!over.is_local_power_lost() && over.is_over_current());
-        assert!(!over.has_changed(HubChange::LocalPower));
-        assert!(over.has_changed(HubChange::OverCurrent));
-    }
-
-    #[test]
-    fn the_status_parsers_refuse_short_replies_and_reserved_bits() {
-        for length in 0..STATUS_BYTES {
-            let bytes = [0x01, 0x01, 0x01, 0x00];
-            assert_eq!(
-                PortStatus::parse(&bytes[..length]),
-                Err(HubError::StatusTruncated)
-            );
-            assert_eq!(
-                HubStatus::parse(&bytes[..length]),
-                Err(HubError::StatusTruncated)
-            );
-        }
-        // A longer reply is read for its first four bytes.
-        assert!(
-            PortStatus::parse(&[0x01, 0x01, 0x01, 0x00, 0xff])
-                .unwrap()
-                .is_connected()
-        );
-        assert!(
-            HubStatus::parse(&[0x02, 0, 0, 0, 0xff])
-                .unwrap()
-                .is_over_current()
-        );
-
-        for bit in 0..16 {
-            let word = 1u16 << bit;
-            let [low, high] = word.to_le_bytes();
-            let port_status = PortStatus::parse(&[low, high, 0, 0]);
-            let port_change = PortStatus::parse(&[0, 0, low, high]);
-            let hub_status = HubStatus::parse(&[low, high, 0, 0]);
-            let hub_change = HubStatus::parse(&[0, 0, low, high]);
-            assert_eq!(
-                port_status.is_ok(),
-                PORT_STATUS_DEFINED & word != 0,
-                "{bit}"
-            );
-            assert_eq!(
-                port_change.is_ok(),
-                PORT_CHANGE_DEFINED & word != 0,
-                "{bit}"
-            );
-            assert_eq!(hub_status.is_ok(), bit < 2, "{bit}");
-            assert_eq!(hub_change.is_ok(), bit < 2, "{bit}");
-            if let Err(refusal) = port_change {
-                assert_eq!(
-                    refusal,
-                    HubError::ReservedStatusBits {
-                        status: 0,
-                        change: word
-                    }
-                );
-            }
-            if let Err(refusal) = hub_status {
-                assert_eq!(
-                    refusal,
-                    HubError::ReservedStatusBits {
-                        status: word,
-                        change: 0
-                    }
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_hub_descriptor_parser_refuses_what_is_not_one() {
-        let truncated = Err(HubError::Descriptor(DescriptorError::Truncated));
-        let not_that = Err(HubError::Descriptor(DescriptorError::NotThatDescriptor));
-        for length in 0..QEMU_USB_HUB_DESCRIPTOR.len() - 1 {
-            assert_eq!(
-                HubDescriptor::parse(&QEMU_USB_HUB_DESCRIPTOR[..length]),
-                truncated,
-                "{length}"
-            );
-        }
-        // The `PortPwrCtrlMask` byte is not needed.
-        assert!(HubDescriptor::parse(&QEMU_USB_HUB_DESCRIPTOR[..9]).is_ok());
-
-        let mut device = QEMU_USB_HUB_DESCRIPTOR;
-        device[1] = 1;
-        assert_eq!(HubDescriptor::parse(&device), not_that);
-        let mut super_speed = QEMU_USB_HUB_DESCRIPTOR;
-        super_speed[1] = SUPER_SPEED_HUB_DESCRIPTOR_TYPE;
-        assert_eq!(
-            HubDescriptor::parse(&super_speed),
-            Err(HubError::SuperSpeedHub)
-        );
-        let mut none = QEMU_USB_HUB_DESCRIPTOR;
-        none[2] = 0;
-        assert_eq!(HubDescriptor::parse(&none), Err(HubError::NoPorts));
-        // The seven header bytes alone are enough to read the type and the port count.
-        assert_eq!(
-            HubDescriptor::parse(&none[..HUB_DESCRIPTOR_HEADER_BYTES]),
-            Err(HubError::NoPorts)
-        );
-
-        // Eight ports need 7 + 2 bytes; a `bDescLength` of 8 cannot hold them.
-        let mut short_length = QEMU_USB_HUB_DESCRIPTOR;
-        short_length[0] = 8;
-        assert_eq!(HubDescriptor::parse(&short_length), not_that);
-        let mut zero_length = QEMU_USB_HUB_DESCRIPTOR;
-        zero_length[0] = 0;
-        assert_eq!(HubDescriptor::parse(&zero_length), not_that);
-
-        // Sixteen ports need 7 + 3 bytes: a `bDescLength` that says so, over a buffer of 9, is
-        // truncated, not malformed.
-        let sixteen = [10, 0x29, 16, 0, 0, 1, 0, 0, 0];
-        assert_eq!(HubDescriptor::parse(&sixteen), truncated);
-        assert_eq!(hub_of(16).status_change_bytes(), 3);
-        assert_eq!(hub_of(255).status_change_bytes(), 32);
-        assert_eq!(hub_of(7).status_change_bytes(), 1);
-    }
-
-    #[test]
-    fn the_characteristics_fields_read_each_value() {
-        let with = |characteristics: u16| {
-            let [low, high] = characteristics.to_le_bytes();
-            HubDescriptor::parse(&[9, 0x29, 4, low, high, 0, 0, 0, 0xff]).unwrap()
-        };
-        assert_eq!(with(0).power_switching(), PowerSwitching::Ganged);
-        assert_eq!(with(1).power_switching(), PowerSwitching::Individual);
-        assert_eq!(with(2).power_switching(), PowerSwitching::None);
-        assert_eq!(with(3).power_switching(), PowerSwitching::None);
-        assert!(with(0x4).is_compound_device());
-        assert_eq!(
-            with(0).over_current_protection(),
-            OverCurrentProtection::Global
-        );
-        assert_eq!(
-            with(0x08).over_current_protection(),
-            OverCurrentProtection::Individual
-        );
-        assert_eq!(
-            with(0x10).over_current_protection(),
-            OverCurrentProtection::None
-        );
-        assert_eq!(
-            with(0x18).over_current_protection(),
-            OverCurrentProtection::None
-        );
-        for (bits, times) in [(0u16, 8u8), (1, 16), (2, 24), (3, 32)] {
-            assert_eq!(
-                with(bits << 5).transaction_translator_think_time_bit_times(),
-                times
-            );
-        }
-        assert!(with(0x80).has_port_indicators());
-        let everything = with(0xffff);
-        assert_eq!(everything.characteristics, 0xffff);
-        assert_eq!(everything.transaction_translator_think_time_bit_times(), 32);
-        let maximum = HubDescriptor::parse(&[9, 0x29, 4, 0, 0, 0xff, 0xff, 0, 0xff]).unwrap();
-        assert_eq!(maximum.power_on_to_power_good_milliseconds(), 510);
-        assert_eq!(maximum.controller_current_milliamperes, 0xff);
-    }
-
-    #[test]
-    fn device_removable_reads_each_port_bit() {
-        // Twelve ports; ports 1, 8 and 12 are not removable. Bit 0 is reserved and set, and the
-        // bits past port 12 are set too: neither is read.
-        let hub =
-            HubDescriptor::parse(&[11, 0x29, 12, 0, 0, 1, 0, 0x03, 0xf1, 0xff, 0xff]).unwrap();
-        for number in 1..=12 {
-            let fixed = matches!(number, 1 | 8 | 12);
-            assert_eq!(
-                hub.is_device_removable(port(number)),
-                Some(!fixed),
-                "{number}"
-            );
-        }
-        assert_eq!(hub.is_device_removable(port(13)), None);
-        assert_eq!(hub.is_device_removable(port(255)), None);
-        let widest = hub_of(255);
-        assert_eq!(widest.is_device_removable(port(255)), Some(true));
-    }
-
-    #[test]
-    fn the_bitmap_reader_names_each_set_bit_in_order() {
-        let hub = HubDescriptor::parse(&QEMU_USB_HUB_DESCRIPTOR).unwrap();
-        assert_eq!(hub.status_changes(&[0x00, 0x00]).unwrap().count(), 0);
-        let all: Vec<StatusChange> = hub.status_changes(&[0xff, 0x01]).unwrap().collect();
-        let mut expected = std::vec![StatusChange::Hub];
-        expected.extend((1..=8).map(|number| StatusChange::Port(port(number))));
-        assert_eq!(all, expected);
-        // A tail past the bitmap is ignored, whatever it holds.
-        assert_eq!(
-            hub.status_changes(&[0x01, 0x01, 0xff])
-                .unwrap()
-                .collect::<Vec<_>>(),
-            [StatusChange::Hub, StatusChange::Port(port(8))]
-        );
-        // Once spent, the iterator stays spent.
-        let mut changes = hub.status_changes(&[0x02, 0x00]).unwrap();
-        assert_eq!(changes.next(), Some(StatusChange::Port(port(1))));
-        assert_eq!(changes.next(), None);
-        assert_eq!(changes.next(), None);
-
-        let widest = hub_of(255);
-        let mut bitmap = [0u8; 32];
-        bitmap[31] = 0x80;
-        bitmap[16] = 0x01;
-        assert_eq!(
-            widest.status_changes(&bitmap).unwrap().collect::<Vec<_>>(),
-            [StatusChange::Port(port(128)), StatusChange::Port(port(255))]
-        );
-    }
-
-    #[test]
-    fn the_bitmap_reader_refuses_short_bitmaps_and_ports_past_the_count() {
-        let hub = HubDescriptor::parse(&QEMU_USB_HUB_DESCRIPTOR).unwrap();
-        assert_eq!(
-            hub.status_changes(&[0x08]).unwrap_err(),
-            HubError::BitmapTruncated {
-                received_bytes: 1,
-                bitmap_bytes: 2
-            }
-        );
-        assert_eq!(
-            hub.status_changes(&[]).unwrap_err(),
-            HubError::BitmapTruncated {
-                received_bytes: 0,
-                bitmap_bytes: 2
-            }
-        );
-        for bit in 1..8 {
-            assert_eq!(
-                hub.status_changes(&[0x00, 1 << bit]).unwrap_err(),
-                HubError::PortPastCount {
-                    port: 8 + bit,
-                    ports: 8
-                }
-            );
-        }
-        // The lowest bit past the count is the one named.
-        assert_eq!(
-            hub.status_changes(&[0x00, 0xfe]).unwrap_err(),
-            HubError::PortPastCount { port: 9, ports: 8 }
-        );
-        // Seven ports fill one byte, so no bit names a port past the count.
-        assert_eq!(hub_of(7).status_changes(&[0xff]).unwrap().count(), 8);
-        for ports in 1..7u8 {
-            let hub = hub_of(ports);
-            assert!(hub.status_changes(&[((2u16 << ports) - 1) as u8]).is_ok());
-            assert_eq!(
-                hub.status_changes(&[1 << (ports + 1)]).unwrap_err(),
-                HubError::PortPastCount {
-                    port: ports + 1,
-                    ports
-                },
-                "{ports}"
-            );
-        }
-    }
-
-    #[test]
-    fn find_hub_refuses_a_configuration_without_one() {
-        // QEMU's `usb-kbd`: a boot keyboard, no hub.
-        let keyboard = [
-            9, 2, 34, 0, 1, 1, 6, 0xa0, 50, // configuration
-            9, 4, 0, 0, 1, 3, 1, 1, 0, // interface 0, HID boot keyboard
-            9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, // HID descriptor
-            7, 5, 0x81, 3, 8, 0, 7, // endpoint 1 IN, interrupt
-        ];
-        assert_eq!(find_hub(&keyboard), Err(HubError::NoHub));
-
-        let with_endpoint = |address: u8, attributes: u8, packet: u8| {
-            let mut configuration = QEMU_USB_HUB_CONFIGURATION;
-            configuration[20] = address;
-            configuration[21] = attributes;
-            configuration[22] = packet;
-            find_hub(&configuration)
-        };
-        let none = Err(HubError::NoInterruptIn { interface: 0 });
-        assert_eq!(with_endpoint(0x01, 3, 2), none); // OUT
-        assert_eq!(with_endpoint(0x81, 2, 2), none); // bulk
-        assert_eq!(with_endpoint(0x80, 3, 2), none); // endpoint 0
-        assert_eq!(with_endpoint(0x81, 3, 0), none); // no room for a bitmap
-        assert!(with_endpoint(0x82, 3, 1).is_ok());
-
-        let mut alternate = QEMU_USB_HUB_CONFIGURATION;
-        alternate[12] = 1;
-        assert_eq!(find_hub(&alternate), Err(HubError::NoHub));
-        let mut subclass = QEMU_USB_HUB_CONFIGURATION;
-        subclass[15] = 1;
-        assert_eq!(find_hub(&subclass), Err(HubError::NoHub));
-
-        assert_eq!(
-            find_hub(&QEMU_USB_HUB_CONFIGURATION[..8]),
-            Err(HubError::Descriptor(DescriptorError::Truncated))
-        );
-        let mut malformed = QEMU_USB_HUB_CONFIGURATION;
-        malformed[18] = 0;
-        assert_eq!(
-            find_hub(&malformed),
-            Err(HubError::Descriptor(DescriptorError::Malformed {
-                offset: 18
-            }))
-        );
-    }
-
-    #[test]
-    fn find_hub_reads_a_high_speed_hub_with_one_translator() {
-        // A high-speed hub (section 11.23.1): alternate setting 0 has protocol 1, alternate
-        // setting 1 protocol 2, each with its own status change endpoint.
-        let configuration = [
-            9, 2, 41, 0, 1, 1, 0, 0xe0, 50, // configuration 1
-            9, 4, 0, 0, 1, 9, 0, 1, 0, // interface 0, alternate 0: one translator
-            7, 5, 0x81, 3, 1, 0, 12, // endpoint 1 IN, interrupt, 1 byte
-            9, 4, 0, 1, 1, 9, 0, 2, 0, // interface 0, alternate 1: a translator per port
-            7, 5, 0x81, 3, 1, 0, 12, // endpoint 1 IN, interrupt, 1 byte
-        ];
-        let hub = find_hub(&configuration).unwrap();
-        assert_eq!(hub.protocol, PROTOCOL_SINGLE_TRANSACTION_TRANSLATOR);
-        assert_eq!((hub.maximum_packet_bytes, hub.interval), (1, 12));
-        assert_ne!(hub.protocol, PROTOCOL_MULTIPLE_TRANSACTION_TRANSLATORS);
-    }
-
-    #[test]
-    fn the_refusals_name_their_fact() {
-        let cases = [
-            (
-                HubError::Descriptor(DescriptorError::Truncated),
-                DescriptorError::Truncated.to_string(),
-            ),
-            (
-                HubError::SuperSpeedHub,
-                "a USB 3 hub descriptor, which is not read here".to_string(),
-            ),
-            (
-                HubError::NoPorts,
-                "hub descriptor declares no ports".to_string(),
-            ),
-            (
-                HubError::StatusTruncated,
-                "status reply shorter than its four bytes".to_string(),
-            ),
-            (
-                HubError::ReservedStatusBits {
-                    status: 0x0020,
-                    change: 0,
-                },
-                "status reply sets reserved bits: status 0x0020, change 0x0000".to_string(),
-            ),
-            (
-                HubError::BitmapTruncated {
-                    received_bytes: 1,
-                    bitmap_bytes: 2,
-                },
-                "status change bitmap of 1 bytes is shorter than the 2 bytes its ports need"
-                    .to_string(),
-            ),
-            (
-                HubError::PortPastCount { port: 9, ports: 8 },
-                "status change bitmap names port 9 of a hub with 8 ports".to_string(),
-            ),
-            (
-                HubError::NoHub,
-                "no hub interface in the configuration".to_string(),
-            ),
-            (
-                HubError::NoInterruptIn { interface: 2 },
-                "hub interface 2 has no interrupt in endpoint".to_string(),
-            ),
-        ];
-        for (refusal, text) in cases {
-            assert_eq!(refusal.to_string(), text);
-            assert!(core::error::Error::source(&refusal).is_none());
-        }
-        assert_eq!(
-            HubError::from(DescriptorError::NotThatDescriptor),
-            HubError::Descriptor(DescriptorError::NotThatDescriptor)
-        );
+impl From<StatusReplyError> for PortConnectionError {
+    /// The refused status reply, as [`PortConnectionError::Status`].
+    fn from(refusal: StatusReplyError) -> PortConnectionError {
+        PortConnectionError::Status(refusal)
     }
 }
+
+/// One line in lower case with no closing period. A refused reply prints as its
+/// [`StatusReplyError`] does.
+impl core::fmt::Display for PortConnectionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Status(refusal) => refusal.fmt(f),
+            Self::NotPowered => f.write_str("the port has no power"),
+            Self::ConnectionUnstable => write!(
+                f,
+                "the connection did not hold still for {CONNECTION_DEBOUNCE_MILLISECONDS} \
+                 milliseconds in {DEBOUNCE_TIMEOUT_MILLISECONDS} milliseconds"
+            ),
+            Self::ResetTimedOut => f.write_str("the hub did not end the port's reset in time"),
+            Self::NotEnabled => f.write_str("the reset ended with the port disabled"),
+        }
+    }
+}
+
+/// A refused reply prints as its own refusal, so `source` is `None` and the message is not
+/// printed twice.
+impl core::error::Error for PortConnectionError {}
+
+/// What the plan is doing between status reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// The first read after a status change bit: a connection change starts a debounce; any
+    /// other change is cleared and reported.
+    Changed,
+    /// Waiting for the connection to hold still for one debounce interval. `connected` is the
+    /// state the read at the start of the interval showed, `None` before the first read.
+    Debounce {
+        elapsed: u16,
+        connected: Option<bool>,
+    },
+    /// The hub is resetting the port.
+    Resetting { elapsed: u16 },
+}
+
+/// Where the plan is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// Read the port's status, then go on in `phase`.
+    ReadStatus(Phase),
+    /// Clear the lowest change bit in `pending`, then the rest, then decide on `status` in
+    /// `phase`.
+    Clear {
+        pending: u16,
+        status: PortStatus,
+        phase: Phase,
+    },
+    /// Wait `milliseconds`, then read the status again in `phase`.
+    Wait { milliseconds: u16, phase: Phase },
+    /// Ask the hub to reset the port.
+    Reset,
+    /// Wait the reset recovery time, then report the port enabled at `speed`.
+    Recover { speed: Speed },
+}
+
+/// **One port of a hub, from a connection to a device the host can enumerate** (USB 2.0 sections
+/// 7.1.7.3, 7.1.7.5 and 11.24.2). The plan reads the port's status and clears every change bit it
+/// reports. It waits for the connection to hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`],
+/// resets the port and waits for the hub to end the reset. Then it checks that the port is
+/// enabled and waits the reset recovery time. It ends in [`PortProgress::Enabled`] with the
+/// device's speed, and the host then enumerates the device at address 0 at that speed, routed to
+/// this port.
+///
+/// It is pure computation: it builds each request and reads each reply, and the host carries the
+/// requests and keeps the time. [`PortConnection::consume`] takes the plan by value, so a plan
+/// that has ended cannot be driven further. Every request it builds goes to its own port.
+///
+/// Start one with [`PortConnection::new`] for each port after the hub is powered on, and with
+/// [`PortConnection::changed`] for each port the status change endpoint names
+/// ([`HubDescriptor::status_changes`]). Only one device may answer at address 0 at a time, so a
+/// host brings up one port and enumerates its device to the end of `SET_ADDRESS` before it resets
+/// the next. [`PortConnection::next_action`] shows the host's loop.
+///
+/// The plan sets no limit on how many times it resets a port. A connection change read during a
+/// reset starts the debounce again, so a hub that reports a new connection during every reset
+/// keeps the plan running; each debounce and each reset is bounded, and the host may give up on
+/// its own clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortConnection {
+    pub(crate) port: NonZeroU8,
+    pub(crate) stage: Stage,
+}
+
+impl PortConnection {
+    /// The plan for `port` of a hub just powered on: debounce whatever the port shows, then reset
+    /// it if a device holds still on it.
+    pub const fn new(port: NonZeroU8) -> PortConnection {
+        PortConnection {
+            port,
+            stage: Stage::ReadStatus(Phase::Debounce {
+                elapsed: 0,
+                connected: None,
+            }),
+        }
+    }
+
+    /// The plan for `port` after the status change endpoint named it: read and clear its
+    /// changes, then bring it up if the connection changed, or report
+    /// [`PortProgress::OtherChange`] if not.
+    pub const fn changed(port: NonZeroU8) -> PortConnection {
+        PortConnection {
+            port,
+            stage: Stage::ReadStatus(Phase::Changed),
+        }
+    }
+
+    /// The port this plan drives.
+    pub const fn port(&self) -> NonZeroU8 {
+        self.port
+    }
+
+    /// **What the host does next.**
+    ///
+    /// # Examples
+    ///
+    /// The host's loop, with the hub played by a stand-in that answers as QEMU's `usb-hub` does with
+    /// a full-speed keyboard on port 1:
+    ///
+    /// ```
+    /// use core::num::NonZeroU8;
+    /// use universal_serial_bus_host::descriptor::Speed;
+    /// use universal_serial_bus_host::hub::{
+    ///     PortAction, PortConnection, PortConnectionError, PortProgress,
+    /// };
+    ///
+    /// # fn main() -> Result<(), PortConnectionError> {
+    /// let mut status = [0x01, 0x01, 0x01, 0x00]; // connected and powered, connection changed
+    /// let mut port = PortConnection::new(NonZeroU8::new(1).unwrap());
+    /// let speed = loop {
+    ///     let reply: &[u8] = match port.next_action() {
+    ///         PortAction::Request(packet) => match (packet.request, packet.value) {
+    ///             (0, _) => &status,                    // GET_STATUS
+    ///             (1, 16) => { status[2] &= !1; &[] }   // clear C_PORT_CONNECTION
+    ///             (3, 4) => { status = [0x03, 0x01, 0x10, 0x00]; &[] } // reset: enabled, C_PORT_RESET
+    ///             (1, 20) => { status[2] &= !0x10; &[] } // clear C_PORT_RESET
+    ///             _ => &[],
+    ///         },
+    ///         PortAction::Wait { milliseconds: _ } => &[], // the host sleeps here
+    ///     };
+    ///     match port.consume(reply)? {
+    ///         PortProgress::Continue(next) => port = next,
+    ///         PortProgress::Enabled { speed } => break speed,
+    ///         other => panic!("{other:?}"),
+    ///     }
+    /// };
+    /// assert_eq!(speed, Speed::Full);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub const fn next_action(&self) -> PortAction {
+        match self.stage {
+            Stage::ReadStatus(_) => PortAction::Request(get_port_status(self.port)),
+            Stage::Clear { pending, .. } => {
+                PortAction::Request(clear_port_change(self.port, lowest_change(pending)))
+            }
+            Stage::Wait { milliseconds, .. } => PortAction::Wait { milliseconds },
+            Stage::Reset => PortAction::Request(set_port_feature(self.port, PortFeature::Reset)),
+            Stage::Recover { .. } => PortAction::Wait {
+                milliseconds: RESET_RECOVERY_MILLISECONDS,
+            },
+        }
+    }
+
+    /// **Take the reply to [`PortConnection::next_action`]**: the bytes of a `GET_STATUS` reply,
+    /// or none after a request with no data stage or a wait.
+    ///
+    /// # Errors
+    ///
+    /// [`PortConnectionError::Status`] when a status reply is refused. The other variants mean
+    /// the port cannot be brought up: no power, a connection that does not hold still, a reset
+    /// that does not end, or one that ends with the port disabled. [`PortConnectionError`] says
+    /// what state each leaves the port in.
+    pub fn consume(self, reply: &[u8]) -> Result<PortProgress, PortConnectionError> {
+        let port = self.port;
+        let next = |stage| Ok(PortProgress::Continue(PortConnection { port, stage }));
+        match self.stage {
+            Stage::ReadStatus(phase) => {
+                let status = PortStatus::parse(reply)?;
+                let pending = status.change;
+                if pending != 0 {
+                    next(Stage::Clear {
+                        pending,
+                        status,
+                        phase,
+                    })
+                } else {
+                    decide(port, status, phase)
+                }
+            }
+            Stage::Clear {
+                pending,
+                status,
+                phase,
+            } => {
+                let pending = pending & (pending - 1);
+                if pending != 0 {
+                    next(Stage::Clear {
+                        pending,
+                        status,
+                        phase,
+                    })
+                } else {
+                    decide(port, status, phase)
+                }
+            }
+            Stage::Wait { phase, .. } => next(Stage::ReadStatus(phase)),
+            Stage::Reset => next(Stage::Wait {
+                milliseconds: RESET_POLL_MILLISECONDS,
+                phase: Phase::Resetting {
+                    elapsed: RESET_POLL_MILLISECONDS,
+                },
+            }),
+            Stage::Recover { speed } => Ok(PortProgress::Enabled { speed }),
+        }
+    }
+}
+
+/// The lowest change bit set in `pending`, which is a nonzero `wPortChange` with only the defined
+/// bits 0 to 4 set.
+const fn lowest_change(pending: u16) -> PortChange {
+    match pending.trailing_zeros() {
+        0 => PortChange::Connection,
+        1 => PortChange::Enable,
+        2 => PortChange::Suspend,
+        3 => PortChange::OverCurrent,
+        _ => PortChange::Reset,
+    }
+}
+
+/// What a status read means in `phase`, once its change bits are cleared.
+fn decide(
+    port: NonZeroU8,
+    status: PortStatus,
+    phase: Phase,
+) -> Result<PortProgress, PortConnectionError> {
+    let next = |stage| Ok(PortProgress::Continue(PortConnection { port, stage }));
+    let connection_changed = status.has_changed(PortChange::Connection);
+    match phase {
+        Phase::Changed if !connection_changed => Ok(PortProgress::OtherChange(status)),
+        Phase::Changed => decide(
+            port,
+            status,
+            Phase::Debounce {
+                elapsed: 0,
+                connected: None,
+            },
+        ),
+        Phase::Debounce { elapsed, connected } => {
+            if !status.is_powered() {
+                return Err(PortConnectionError::NotPowered);
+            }
+            let now = status.is_connected();
+            // The connection held still for the whole interval when this read shows what the
+            // last one did and the hub saw no change between them.
+            if connected == Some(now) && !connection_changed {
+                if now {
+                    next(Stage::Reset)
+                } else {
+                    Ok(PortProgress::Empty)
+                }
+            } else if elapsed >= DEBOUNCE_TIMEOUT_MILLISECONDS {
+                Err(PortConnectionError::ConnectionUnstable)
+            } else {
+                next(Stage::Wait {
+                    milliseconds: CONNECTION_DEBOUNCE_MILLISECONDS,
+                    phase: Phase::Debounce {
+                        elapsed: elapsed + CONNECTION_DEBOUNCE_MILLISECONDS,
+                        connected: Some(now),
+                    },
+                })
+            }
+        }
+        Phase::Resetting { elapsed } => {
+            if !status.is_connected() {
+                Ok(PortProgress::Empty)
+            } else if connection_changed {
+                // A device was replugged during the reset: debounce the new connection, and reset
+                // the port again if it holds still.
+                decide(
+                    port,
+                    status,
+                    Phase::Debounce {
+                        elapsed: 0,
+                        connected: None,
+                    },
+                )
+            } else if status.has_changed(PortChange::Reset) {
+                // The hub sets C_PORT_RESET when the port leaves the Resetting state for Enabled
+                // (USB 2.0 section 11.24.2.7.2.5), so the plan waits for that bit alone, as
+                // OpenBSD's usbd_reset_port does; the bit is cleared once read, so the plan
+                // decides on this read. A hub that sets it with the port disabled has failed the
+                // reset.
+                match (status.is_enabled(), status.speed()) {
+                    (true, Some(speed)) => next(Stage::Recover { speed }),
+                    _ => Err(PortConnectionError::NotEnabled),
+                }
+            } else if elapsed >= RESET_TIMEOUT_MILLISECONDS {
+                Err(PortConnectionError::ResetTimedOut)
+            } else {
+                next(Stage::Wait {
+                    milliseconds: RESET_POLL_MILLISECONDS,
+                    phase: Phase::Resetting {
+                        elapsed: elapsed + RESET_POLL_MILLISECONDS,
+                    },
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

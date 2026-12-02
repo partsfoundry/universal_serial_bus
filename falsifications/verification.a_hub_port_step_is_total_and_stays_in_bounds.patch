@@ -1,0 +1,19 @@
+Falsifies `universal_serial_bus_host::verification::a_hub_port_step_is_total_and_stays_in_bounds`.
+
+The defect: the plan gives up on a reset only after its time passes the timeout rather than when it reaches it, so it waits one more poll, past the 500 milliseconds it promises.
+
+Expected to fail: the harness's `assert!(stage_in_bounds(next.stage), "the next stage is in bounds")`.
+
+diff --git a/src/hub.rs b/src/hub.rs
+index 3c1dde8..0f5358d 100644
+--- a/src/hub.rs
++++ b/src/hub.rs
+@@ -1693,7 +1693,7 @@ fn decide(
+                     (true, Some(speed)) => next(Stage::Recover { speed }),
+                     _ => Err(PortConnectionError::NotEnabled),
+                 }
+-            } else if elapsed >= RESET_TIMEOUT_MILLISECONDS {
++            } else if elapsed > RESET_TIMEOUT_MILLISECONDS {
+                 Err(PortConnectionError::ResetTimedOut)
+             } else {
+                 next(Stage::Wait {

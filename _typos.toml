@@ -11,6 +11,9 @@ locale = "en-us"
 # The release workflow's two organization secret names, fixed by the shared release workflow. Their
 # first word reads as a misspelling to typos, and the names cannot change here.
 extend-ignore-identifiers-re = ["^[A-Z]+_SMELTER_(APP_ID|PRIVATE_KEY)$"]
+# A falsification patch's `index` line carries two abbreviated blob hashes, which change with
+# every regeneration and can read as a misspelling.
+extend-ignore-re = ["(?m)^index [0-9a-f]+\\.\\.[0-9a-f]+( [0-7]+)?$"]
 
 # `KEY_102ND` is the name of an evdev input event code (`input-event-codes.h`), quoted as the
 # table's source. Its suffix reads as a misspelling of `AND`, and the name cannot change.

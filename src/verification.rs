@@ -5,11 +5,16 @@ use super::boot_keyboard::{
 };
 use super::descriptor::{
     CONFIGURATION, ConfigurationHeader, ConfigurationWalk, Descriptors, DeviceDescriptor, ENDPOINT,
-    EndpointDescriptor, INTERFACE, InterfaceDescriptor, WalkedDescriptor, control_packet_size_code,
+    EndpointDescriptor, INTERFACE, InterfaceDescriptor, Speed, WalkedDescriptor,
+    control_packet_size_code,
 };
 use super::enumeration::verification::{any_enumeration, any_speed};
 use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, MAXIMUM_BUS_ADDRESS, Progress};
-use super::hub::{HubDescriptor, HubStatus, PortStatus, StatusChange, find_hub};
+use super::hub::{
+    CONNECTION_DEBOUNCE_MILLISECONDS, DEBOUNCE_TIMEOUT_MILLISECONDS, HubDescriptor, HubStatus,
+    Phase, PortAction, PortChange, PortConnection, PortProgress, PortStatus,
+    RESET_POLL_MILLISECONDS, RESET_TIMEOUT_MILLISECONDS, Stage, StatusChange, find_hub,
+};
 use super::request::SET_BUS_ADDRESS;
 
 /// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface.patch`
@@ -709,4 +714,175 @@ fn the_hub_match_is_total_and_accepts_only_an_interrupt_in() {
     }
     // Not vacuous: some 25-byte configuration is accepted.
     kani::cover!(found.is_ok());
+}
+
+/// A phase whose counters hold what the plan's own steps can give them. A debounce's time is a
+/// whole number of debounce intervals no longer than its timeout. A reset's time is a whole
+/// number of polls, from one poll to its timeout.
+fn any_phase() -> Phase {
+    match kani::any::<u8>() % 3 {
+        0 => Phase::Changed,
+        1 => {
+            let intervals: u16 = kani::any();
+            kani::assume(
+                intervals <= DEBOUNCE_TIMEOUT_MILLISECONDS / CONNECTION_DEBOUNCE_MILLISECONDS,
+            );
+            Phase::Debounce {
+                elapsed: intervals * CONNECTION_DEBOUNCE_MILLISECONDS,
+                connected: kani::any(),
+            }
+        }
+        _ => {
+            let polls: u16 = kani::any();
+            kani::assume(
+                (1..=RESET_TIMEOUT_MILLISECONDS / RESET_POLL_MILLISECONDS).contains(&polls),
+            );
+            Phase::Resetting {
+                elapsed: polls * RESET_POLL_MILLISECONDS,
+            }
+        }
+    }
+}
+
+/// Whether a phase's counters hold what [`any_phase`] allows.
+fn phase_in_bounds(phase: Phase) -> bool {
+    match phase {
+        Phase::Changed => true,
+        Phase::Debounce { elapsed, .. } => {
+            elapsed <= DEBOUNCE_TIMEOUT_MILLISECONDS
+                && elapsed % CONNECTION_DEBOUNCE_MILLISECONDS == 0
+        }
+        Phase::Resetting { elapsed } => {
+            (RESET_POLL_MILLISECONDS..=RESET_TIMEOUT_MILLISECONDS).contains(&elapsed)
+                && elapsed % RESET_POLL_MILLISECONDS == 0
+        }
+    }
+}
+
+/// Whether a stage is one the plan can stand in: its phase in bounds, and a change bit to clear
+/// only when the status reported it.
+fn stage_in_bounds(stage: Stage) -> bool {
+    match stage {
+        Stage::ReadStatus(phase) | Stage::Wait { phase, .. } => phase_in_bounds(phase),
+        Stage::Clear {
+            pending,
+            status,
+            phase,
+        } => {
+            pending != 0
+                && pending & !0x1f == 0
+                && PortChange::DEFINED
+                    .iter()
+                    .enumerate()
+                    .all(|(bit, &change)| pending & (1 << bit) == 0 || status.has_changed(change))
+                && phase_in_bounds(phase)
+        }
+        Stage::Reset | Stage::Recover { .. } => true,
+    }
+}
+
+/// Falsification: replayable `falsifications/verification.a_hub_port_step_is_total_and_stays_in_bounds.patch`
+/// **One step of the hub port plan never panics and keeps the plan in bounds**, from every stage
+/// the plan can stand in and for every reply of up to four bytes the solver can choose. The
+/// counters never overflow, never pass their timeouts and stay whole multiples of their step. A
+/// change bit is cleared only when the port reported it, and every request goes to the plan's own
+/// port. Every wait is at least a millisecond. The port is reset only after a status read showed
+/// a device connected to a powered port. [`PortConnection::new`] and [`PortConnection::changed`]
+/// start in bounds, so by induction every run of the plan stays in bounds. The harness does not
+/// prove that a run ends: a hub that reports a new connection during each reset keeps the plan
+/// going, as it should.
+///
+/// **The unwind bound of 7** covers the walks over the five change bits in `stage_in_bounds`,
+/// plus the call that ends each; one step of the plan runs no loop. Kani checks the bound.
+#[kani::proof]
+#[kani::unwind(7)]
+fn a_hub_port_step_is_total_and_stays_in_bounds() {
+    let port: core::num::NonZeroU8 = kani::any();
+    let stage = match kani::any::<u8>() % 5 {
+        0 => Stage::ReadStatus(any_phase()),
+        1 => {
+            let bytes: [u8; 4] = kani::any();
+            let Ok(status) = PortStatus::parse(&bytes) else {
+                return;
+            };
+            let pending: u16 = kani::any();
+            Stage::Clear {
+                pending,
+                status,
+                phase: any_phase(),
+            }
+        }
+        2 => Stage::Wait {
+            milliseconds: kani::any(),
+            phase: any_phase(),
+        },
+        3 => Stage::Reset,
+        _ => Stage::Recover {
+            speed: match kani::any::<u8>() % 3 {
+                0 => Speed::Low,
+                1 => Speed::Full,
+                _ => Speed::High,
+            },
+        },
+    };
+    kani::assume(stage_in_bounds(stage));
+    let plan = PortConnection { port, stage };
+    let reply: [u8; 4] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= reply.len());
+    // The status the step decides on: the one it reads, or after the last change bit is cleared,
+    // the one it read before clearing.
+    let decided = match stage {
+        Stage::Clear { status, .. } => Ok(status),
+        _ => PortStatus::parse(&reply[..len]),
+    };
+    let result = plan.consume(&reply[..len]);
+    let mut reset_asked = false;
+    if let Ok(PortProgress::Continue(next)) = result {
+        assert!(next.port == port, "the plan keeps its port");
+        assert!(stage_in_bounds(next.stage), "the next stage is in bounds");
+        match next.next_action() {
+            PortAction::Request(packet) => {
+                assert!(packet.index == u16::from(port.get()), "to its own port");
+                if packet.request == 3 && packet.value == 4 {
+                    reset_asked = true;
+                    let status = decided.expect("a reset follows a status read");
+                    assert!(
+                        status.is_connected() && status.is_powered(),
+                        "reset only a connected, powered port"
+                    );
+                }
+            }
+            PortAction::Wait { milliseconds } => assert!(milliseconds >= 1, "a real wait"),
+        }
+    }
+    if let Ok(PortProgress::Enabled { .. }) = result {
+        assert!(
+            matches!(stage, Stage::Recover { .. }),
+            "enabled only after recovery"
+        );
+    }
+    // Not vacuous: some step asks for a reset, some ends at a timeout, and some starts the
+    // debounce again after a connection change read during a reset.
+    kani::cover!(reset_asked);
+    kani::cover!(matches!(
+        (stage, result),
+        (
+            Stage::Clear {
+                phase: Phase::Resetting { .. },
+                ..
+            },
+            Ok(PortProgress::Continue(PortConnection {
+                stage: Stage::Wait {
+                    phase: Phase::Debounce { .. },
+                    ..
+                },
+                ..
+            }))
+        )
+    ));
+    kani::cover!(matches!(
+        result,
+        Err(super::hub::PortConnectionError::ResetTimedOut)
+    ));
 }
