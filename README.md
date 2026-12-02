@@ -318,11 +318,11 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   port runs with one shared translator. It reads no `PortPwrCtrlMask`, builds neither the port test
   nor the port indicator request, and leaves power budgeting to the host. `PortConnection` clears
   every change bit it reads, but reports a change other than a connection change only when no
-  connection change came with it, and only in `PortProgress::Unchanged`. A change that comes during
-  a debounce or a reset, such as an over-current, is cleared and not reported. It does not power a
-  port again, and it suspends and resumes no port. The specification sets no limit on the debounce
-  or the reset, so the plan's limits are its own: ten debounce intervals, and the ten 50 millisecond
-  reads OpenBSD's `usbd_reset_port` gives a reset.
+  connection change came with it, and only in `PortProgress::Unchanged`. It clears a change that
+  comes during a debounce or a reset, such as an over-current, without reporting it. It does not
+  power a port again, and it suspends and resumes no port. The specification sets no limit on the
+  debounce or the reset, so the plan's limits are its own: ten debounce intervals, and the ten 50
+  millisecond reads OpenBSD's `usbd_reset_port` gives a reset.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
   subclass 1, protocol 1), parses no HID report descriptor (`human_interface_device` reads one), and
   refuses a device with no boot interface as `BootKeyboardError::NoBootKeyboard`.

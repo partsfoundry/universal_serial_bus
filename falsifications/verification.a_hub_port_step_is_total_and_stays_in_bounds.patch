@@ -5,7 +5,7 @@ The defect: the plan gives up on a reset only after its time passes the timeout 
 Expected to fail: the harness's `assert!(stage_in_bounds(next.stage), "the next stage is in bounds")`.
 
 diff --git a/src/hub.rs b/src/hub.rs
-index 63838cc..93ee0b6 100644
+index 3c1dde8..0f5358d 100644
 --- a/src/hub.rs
 +++ b/src/hub.rs
 @@ -1693,7 +1693,7 @@ fn decide(
