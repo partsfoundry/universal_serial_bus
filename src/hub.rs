@@ -17,10 +17,10 @@
 //! reset and the reset recovery, and names each request and each wait for the host to carry out.
 //!
 //! Every byte this module parses came from a hub a stranger plugged in, so each parser checks the
-//! length before it reads and refuses with an error that names what was wrong: [`HubError`] for
-//! the configuration and the hub descriptor, [`StatusReplyError`] for a `GET_STATUS` reply and
-//! [`StatusChangeBitmapError`] for the status change bitmap. Bits the specification reserves are
-//! refused too, rather than read as something they are not.
+//! length before it reads and refuses with an error that names what was wrong. The error is a
+//! [`HubError`] for the configuration and the hub descriptor, a [`StatusReplyError`] for a
+//! `GET_STATUS` reply and a [`StatusChangeBitmapError`] for the status change bitmap. Bits the
+//! specification reserves are refused too, rather than read as something they are not.
 //!
 //! # What this module leaves out
 //!
@@ -134,7 +134,7 @@ const HUB_STATUS_DEFINED: u16 = 0x0003;
 /// bitmap a [`StatusChangeBitmapError`]: each entry point refuses only with what it can return.
 /// OpenBSD's hub driver meets the three in three places too (`sys/dev/usb/uhub.c`): the
 /// descriptor once in `uhub_attach`, the bitmap in `uhub_intr` and each port's status reply in
-/// `uhub_explore`.
+/// `uhub_explore` and `uhub_port_connect`.
 ///
 /// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
 /// arm and a pattern on a variant's fields ends in `..`.
@@ -198,7 +198,11 @@ impl core::error::Error for HubError {}
 #[non_exhaustive]
 pub enum StatusReplyError {
     /// The reply is shorter than its four bytes.
-    Truncated,
+    #[non_exhaustive]
+    Truncated {
+        /// How many bytes arrived.
+        received_bytes: usize,
+    },
     /// The reply sets a bit the specification reserves, in the status word, the change word or
     /// both. Both words are given as the hub sent them.
     #[non_exhaustive]
@@ -214,7 +218,10 @@ pub enum StatusReplyError {
 impl core::fmt::Display for StatusReplyError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Truncated => f.write_str("status reply shorter than its four bytes"),
+            Self::Truncated { received_bytes } => write!(
+                f,
+                "status reply of {received_bytes} bytes is shorter than its four bytes"
+            ),
             Self::ReservedBits { status, change } => write!(
                 f,
                 "status reply sets reserved bits: status {status:#06x}, change {change:#06x}"
@@ -237,9 +244,9 @@ pub enum StatusChangeBitmapError {
     #[non_exhaustive]
     Truncated {
         /// How many bytes arrived.
-        received_bytes: u8,
+        received_bytes: usize,
         /// How many the hub's port count needs.
-        bitmap_bytes: u8,
+        bitmap_bytes: usize,
     },
     /// The bitmap sets a bit past the hub's last port, naming a port the hub does not have.
     #[non_exhaustive]
@@ -678,8 +685,8 @@ impl HubDescriptor {
         let bytes = self.status_change_bytes();
         let Some(bitmap) = bitmap.get(..bytes) else {
             return Err(StatusChangeBitmapError::Truncated {
-                received_bytes: bitmap.len() as u8,
-                bitmap_bytes: bytes as u8,
+                received_bytes: bitmap.len(),
+                bitmap_bytes: bytes,
             });
         };
         let last = bitmap[bytes - 1];
@@ -751,7 +758,9 @@ fn status_words(
     defined_change: u16,
 ) -> Result<(u16, u16), StatusReplyError> {
     if bytes.len() < STATUS_BYTES {
-        return Err(StatusReplyError::Truncated);
+        return Err(StatusReplyError::Truncated {
+            received_bytes: bytes.len(),
+        });
     }
     let status = u16::from_le_bytes([bytes[0], bytes[1]]);
     let change = u16::from_le_bytes([bytes[2], bytes[3]]);
@@ -1480,7 +1489,8 @@ impl From<StatusReplyError> for PortConnectionError {
     }
 }
 
-/// One line in lower case with no closing period. A refused reply prints as its [`StatusReplyError`] does.
+/// One line in lower case with no closing period. A refused reply prints as its
+/// [`StatusReplyError`] does.
 impl core::fmt::Display for PortConnectionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {

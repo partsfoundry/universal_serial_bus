@@ -302,14 +302,11 @@ fn each_hub_status_bit_reads_alone() {
 fn the_status_parsers_refuse_short_replies_and_reserved_bits() {
     for length in 0..STATUS_BYTES {
         let bytes = [0x01, 0x01, 0x01, 0x00];
-        assert_eq!(
-            PortStatus::parse(&bytes[..length]),
-            Err(StatusReplyError::Truncated)
-        );
-        assert_eq!(
-            HubStatus::parse(&bytes[..length]),
-            Err(StatusReplyError::Truncated)
-        );
+        let truncated = StatusReplyError::Truncated {
+            received_bytes: length,
+        };
+        assert_eq!(PortStatus::parse(&bytes[..length]), Err(truncated));
+        assert_eq!(HubStatus::parse(&bytes[..length]), Err(truncated));
     }
     // A longer reply is read for its first four bytes.
     assert!(
@@ -652,8 +649,8 @@ fn the_refusals_name_their_fact() {
 fn the_status_reply_refusals_name_their_fact() {
     let cases = [
         (
-            StatusReplyError::Truncated,
-            "status reply shorter than its four bytes".to_string(),
+            StatusReplyError::Truncated { received_bytes: 2 },
+            "status reply of 2 bytes is shorter than its four bytes".to_string(),
         ),
         (
             StatusReplyError::ReservedBits {
@@ -1163,7 +1160,9 @@ fn a_refused_status_reply_ends_the_plan() {
     let plan = PortConnection::new(port(1));
     assert_eq!(
         plan.consume(&[1, 1]),
-        Err(PortConnectionError::Status(StatusReplyError::Truncated))
+        Err(PortConnectionError::Status(StatusReplyError::Truncated {
+            received_bytes: 2
+        }))
     );
     assert!(matches!(
         plan.consume(&[0x20, 0, 0, 0]),
@@ -1176,7 +1175,7 @@ fn a_refused_status_reply_ends_the_plan() {
 #[test]
 fn each_refusal_prints_one_line() {
     for refusal in [
-        PortConnectionError::Status(StatusReplyError::Truncated),
+        PortConnectionError::Status(StatusReplyError::Truncated { received_bytes: 0 }),
         PortConnectionError::NotPowered,
         PortConnectionError::ConnectionUnstable,
         PortConnectionError::ResetTimedOut,
@@ -1184,10 +1183,16 @@ fn each_refusal_prints_one_line() {
     ] {
         let line = refusal.to_string();
         assert!(!line.is_empty() && !line.contains('\n') && !line.ends_with('.'));
+        assert!(core::error::Error::source(&refusal).is_none());
     }
+    let truncated = StatusReplyError::Truncated { received_bytes: 3 };
     assert_eq!(
-        PortConnectionError::from(StatusReplyError::Truncated).to_string(),
-        StatusReplyError::Truncated.to_string()
+        PortConnectionError::from(truncated),
+        PortConnectionError::Status(truncated)
+    );
+    assert_eq!(
+        PortConnectionError::from(truncated).to_string(),
+        truncated.to_string()
     );
     assert_eq!(
         PortConnectionError::ConnectionUnstable.to_string(),
