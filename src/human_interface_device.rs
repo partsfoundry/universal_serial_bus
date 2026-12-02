@@ -826,10 +826,17 @@ pub struct Usages<'a> {
     remaining: u64,
 }
 
+/// What [`Usages::load`] found next.
+enum Loaded {
+    /// A single usage.
+    Single(Usage),
+    /// A range, now in [`Usages::range`].
+    Range,
+}
+
 impl Usages<'_> {
-    /// Read items up to the next usage or range: a single usage comes back as `Some(Some(usage))`,
-    /// a range is left in `range` as `Some(None)`, and the end of the items is `None`.
-    fn load(&mut self) -> Option<Option<Usage>> {
+    /// Read items up to the next usage or range; the end of the items is `None`.
+    fn load(&mut self) -> Option<Loaded> {
         loop {
             let item = self.items.next()?.ok()?;
             if item.item_type != ItemType::Local {
@@ -837,13 +844,13 @@ impl Usages<'_> {
             }
             let usage = PendingUsage::from_item(&item);
             match item.tag {
-                USAGE => return Some(Some(usage.resolve(self.page))),
+                USAGE => return Some(Loaded::Single(usage.resolve(self.page))),
                 USAGE_MINIMUM => self.minimum = Some(usage),
                 USAGE_MAXIMUM => {
                     if let Some(minimum) = self.minimum.take() {
                         let first = minimum.resolve(self.page);
                         self.range = Some((first.id, usage.resolve(self.page).id, first.page));
-                        return Some(None);
+                        return Some(Loaded::Range);
                     }
                 }
                 _ => {}
@@ -876,7 +883,7 @@ impl Iterator for Usages<'_> {
                 self.range = None;
                 continue;
             }
-            if let Some(usage) = self.load()? {
+            if let Loaded::Single(usage) = self.load()? {
                 self.remaining = self.remaining.saturating_sub(1);
                 match n.checked_sub(1) {
                     None => return Some(usage),
@@ -1428,7 +1435,7 @@ mod verification {
             ),
             Some(Ok(MainItem::Collection { .. })) => assert!(!range_open && now == open + 1),
             Some(Ok(MainItem::EndCollection)) => {
-                assert!(!range_open && open > 0 && now == open - 1)
+                assert!(!range_open && open > 0 && now == open - 1);
             }
             Some(Ok(MainItem::Field(field))) => {
                 assert!(now == open);
@@ -1478,7 +1485,8 @@ mod verification {
             }
             match (tag, minimum) {
                 (0 | 1, Some((_, at))) => {
-                    refusal = Some(ReportDescriptorError::UsageMinimumWithoutMaximum { offset: at })
+                    refusal =
+                        Some(ReportDescriptorError::UsageMinimumWithoutMaximum { offset: at });
                 }
                 (0, None) => {
                     expected[count] = u16::from(value);
@@ -1486,10 +1494,10 @@ mod verification {
                 }
                 (1, None) => minimum = Some((value, offset)),
                 (_, None) => {
-                    refusal = Some(ReportDescriptorError::UsageMaximumWithoutMinimum { offset })
+                    refusal = Some(ReportDescriptorError::UsageMaximumWithoutMinimum { offset });
                 }
                 (_, Some((low, _))) if value < low => {
-                    refusal = Some(ReportDescriptorError::UsageMaximumBelowMinimum { offset })
+                    refusal = Some(ReportDescriptorError::UsageMaximumBelowMinimum { offset });
                 }
                 (_, Some((low, _))) => {
                     for id in low..=value {
