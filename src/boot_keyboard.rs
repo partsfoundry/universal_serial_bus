@@ -367,7 +367,11 @@ impl Lights {
 /// **`SET_REPORT` of the output report on `interface`**, with report id 0 (HID 1.11 section 7.2.2):
 /// its data stage is the one byte of [`Lights::to_le_bytes`]. A keyboard may stall it, or take it
 /// and light nothing, and goes on sending reports either way; whether the host goes on after a
-/// stall is the host's choice.
+/// stall is the host's choice. A stall of a request ends at the next one (USB 2.0 section 8.5.3.4).
+///
+/// The request goes over the control pipe. A keyboard that declares an interrupt `OUT` endpoint
+/// takes its output report there instead (HID 1.11 section 4.4), and [`find_boot_keyboard`] reports
+/// no such endpoint.
 ///
 /// # Examples
 ///
