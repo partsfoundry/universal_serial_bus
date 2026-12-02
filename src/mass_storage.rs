@@ -310,7 +310,7 @@ pub fn find_mass_storage(configuration: &[u8]) -> Result<MassStorage, MassStorag
 
 /// **Bulk-Only Mass Storage Reset, on `interface`** (Bulk-Only Transport 1.0 section 3.1): the
 /// first step of reset recovery (section 5.3.4), after which the host clears the halt on both bulk
-/// endpoints. This crate builds the packet; clearing the halts is the caller's.
+/// endpoints ([`SetupPacket::clear_endpoint_halt`]). Sending them in order is the caller's.
 ///
 /// # Examples
 ///

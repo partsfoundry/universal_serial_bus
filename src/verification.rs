@@ -16,7 +16,7 @@ use super::hub::{
     Phase, PortAction, PortChange, PortConnection, PortProgress, PortStatus,
     RESET_POLL_MILLISECONDS, RESET_TIMEOUT_MILLISECONDS, Stage, StatusChange, find_hub,
 };
-use super::request::{SET_BUS_ADDRESS, SetupPacket};
+use super::request::{DeviceStatus, EndpointStatus, SET_BUS_ADDRESS, SetupPacket};
 
 /// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface.patch`
 /// **The typed configuration walk never panics, and pairs each endpoint with the last interface
@@ -659,6 +659,33 @@ fn a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address(
             enumeration.rank() != 1 || !assignable,
             "the step is taken at SET_ADDRESS for every assignable address"
         ),
+    }
+}
+
+/// Falsification: replayable `falsifications/verification.the_standard_status_parsers_are_total_and_read_only_defined_bits.patch`
+/// **The device status and endpoint status parsers are total**, for every buffer of up to three
+/// bytes the solver can choose. Each accepts a buffer of at least two bytes exactly when it sets
+/// no reserved bit, and reads each flag from its own bit. The third byte is a tail the parsers
+/// must ignore.
+#[kani::proof]
+fn the_standard_status_parsers_are_total_and_read_only_defined_bits() {
+    let bytes: [u8; 3] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let device = DeviceStatus::parse(&bytes[..len]);
+    let endpoint = EndpointStatus::parse(&bytes[..len]);
+    let whole = len >= 2 && bytes[1] == 0;
+    assert!(device.is_ok() == (whole && bytes[0] < 32));
+    assert!(endpoint.is_ok() == (whole && bytes[0] < 2));
+    if let Ok(status) = device {
+        assert!(status.is_self_powered() == (bytes[0] % 2 == 1));
+        assert!(status.is_remote_wakeup_enabled() == (bytes[0] / 2 % 2 == 1));
+        // Not vacuous: a device that may wake the host is read.
+        kani::cover!(status.is_remote_wakeup_enabled());
+    }
+    if let Ok(status) = endpoint {
+        assert!(status.is_halted() == (bytes[0] == 1));
+        kani::cover!(status.is_halted());
     }
 }
 

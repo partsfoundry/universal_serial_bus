@@ -1,0 +1,21 @@
+Falsifies `universal_serial_bus_host::verification::the_standard_status_parsers_are_total_and_read_only_defined_bits`.
+
+The defect: `status_word` loses the refusal of reserved bits, so a status the specification does
+not define is read as though it were one it does.
+
+Expected to fail: the assertion that a parser accepts a reply exactly when it sets no reserved bit.
+
+diff --git a/src/request.rs b/src/request.rs
+--- a/src/request.rs
++++ b/src/request.rs
+@@ -701,9 +701,7 @@ fn status_word(bytes: &[u8], defined: u16) -> Result<u16, StandardStatusError> {
+         });
+     };
+     let status = u16::from_le_bytes([low, high]);
+-    if status & !defined != 0 {
+-        return Err(StandardStatusError::ReservedBits { status });
+-    }
++    let _ = defined;
+     Ok(status)
+ }
+ 
