@@ -54,7 +54,8 @@ Each device class is a module of its own. There are six today:
   (`find_boot_keyboard`), and refuses with its own error, `BootKeyboardError`. It builds the class
   requests `SET_PROTOCOL` and `SET_IDLE`. It parses the eight-byte boot report and computes the
   difference of two reports as an iterator of press and release events in HID usages. `evdev_code`
-  maps a usage to a Linux evdev key code, for a keymap that already reads those.
+  maps a usage to an evdev key code: the `KEY_*` numbers of the evdev input interface, as FreeBSD's
+  `sys/dev/evdev/input-event-codes.h` lists them, for a keymap that already reads those.
 - `boot_mouse`, a mouse that speaks the HID boot protocol. It finds the mouse's interrupt `IN`
   endpoint on the configuration walk (`find_boot_mouse`) and refuses with its own error,
   `BootMouseError`. It parses the boot report of at least three bytes: the buttons, then the moves
@@ -317,8 +318,9 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   port runs with one shared translator. It reads no `PortPwrCtrlMask`, builds neither the port test
   nor the port indicator request, and leaves power budgeting to the host. `PortConnection` clears
   an over-current change and reports it, and does not power the port again; it suspends and
-  resumes no port. Its debounce and reset timeouts are Linux's, since the specification sets
-  none.
+  resumes no port. The specification sets no limit on the debounce or the reset, so the plan's
+  limits are its own: ten debounce intervals, and the ten 50 millisecond reads OpenBSD's
+  `usbd_reset_port` gives a reset.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
   subclass 1, protocol 1), parses no HID report descriptor (`human_interface_device` reads one), and
   refuses a device with no boot interface as `BootKeyboardError::NoBootKeyboard`.

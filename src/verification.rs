@@ -11,9 +11,9 @@ use super::descriptor::{
 use super::enumeration::verification::{any_enumeration, any_speed};
 use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, MAXIMUM_BUS_ADDRESS, Progress};
 use super::hub::{
-    CONNECTION_DEBOUNCE_MILLISECONDS, DEBOUNCE_POLL_MILLISECONDS, DEBOUNCE_TIMEOUT_MILLISECONDS,
-    HubDescriptor, HubStatus, Phase, PortAction, PortChange, PortConnection, PortProgress,
-    PortStatus, RESET_POLL_MILLISECONDS, RESET_TIMEOUT_MILLISECONDS, Stage, StatusChange, find_hub,
+    CONNECTION_DEBOUNCE_MILLISECONDS, DEBOUNCE_TIMEOUT_MILLISECONDS, HubDescriptor, HubStatus,
+    Phase, PortAction, PortChange, PortConnection, PortProgress, PortStatus,
+    RESET_POLL_MILLISECONDS, RESET_TIMEOUT_MILLISECONDS, Stage, StatusChange, find_hub,
 };
 use super::request::SET_BUS_ADDRESS;
 
@@ -717,19 +717,18 @@ fn the_hub_match_is_total_and_accepts_only_an_interrupt_in() {
 }
 
 /// A phase whose counters hold what the plan's own steps can give them: a debounce's time is a
-/// whole number of polls no longer than its timeout, and its steady time no longer than that; a
-/// reset's time is a whole number of polls from one poll to its timeout.
+/// whole number of debounce intervals no longer than its timeout; a reset's time is a whole
+/// number of polls from one poll to its timeout.
 fn any_phase() -> Phase {
     match kani::any::<u8>() % 3 {
         0 => Phase::Changed,
         1 => {
-            let polls: u16 = kani::any();
-            kani::assume(polls <= DEBOUNCE_TIMEOUT_MILLISECONDS / DEBOUNCE_POLL_MILLISECONDS);
-            let steady_polls: u16 = kani::any();
-            kani::assume(steady_polls <= polls);
+            let intervals: u16 = kani::any();
+            kani::assume(
+                intervals <= DEBOUNCE_TIMEOUT_MILLISECONDS / CONNECTION_DEBOUNCE_MILLISECONDS,
+            );
             Phase::Debounce {
-                elapsed: polls * DEBOUNCE_POLL_MILLISECONDS,
-                steady: steady_polls * DEBOUNCE_POLL_MILLISECONDS,
+                elapsed: intervals * CONNECTION_DEBOUNCE_MILLISECONDS,
                 connected: kani::any(),
             }
         }
@@ -749,13 +748,7 @@ fn any_phase() -> Phase {
 fn phase_in_bounds(phase: Phase) -> bool {
     match phase {
         Phase::Changed => true,
-        Phase::Debounce {
-            elapsed, steady, ..
-        } => {
-            elapsed <= DEBOUNCE_TIMEOUT_MILLISECONDS
-                && steady <= elapsed
-                && steady < CONNECTION_DEBOUNCE_MILLISECONDS
-        }
+        Phase::Debounce { elapsed, .. } => elapsed <= DEBOUNCE_TIMEOUT_MILLISECONDS,
         Phase::Resetting { elapsed } => {
             (RESET_POLL_MILLISECONDS..=RESET_TIMEOUT_MILLISECONDS).contains(&elapsed)
         }

@@ -107,8 +107,8 @@ sentence beside it.
   `PortAction`, `PortProgress` and `PortConnectionError`) debounces a connection, resets the port,
   waits for the reset to end and the device to recover, and clears every change bit, so a host
   follows chapter 11's timing without writing it. The timing constants are
-  `CONNECTION_DEBOUNCE_MILLISECONDS`, `DEBOUNCE_POLL_MILLISECONDS`, `DEBOUNCE_TIMEOUT_MILLISECONDS`,
-  `RESET_POLL_MILLISECONDS`, `RESET_TIMEOUT_MILLISECONDS` and `RESET_RECOVERY_MILLISECONDS`. A
+  `CONNECTION_DEBOUNCE_MILLISECONDS`, `DEBOUNCE_TIMEOUT_MILLISECONDS`, `RESET_POLL_MILLISECONDS`,
+  `RESET_TIMEOUT_MILLISECONDS` and `RESET_RECOVERY_MILLISECONDS`, each from USB 2.0 or OpenBSD. A
   fourth harness proves each step of the plan total and in bounds. The configuration fuzz target
   reaches it too.
 

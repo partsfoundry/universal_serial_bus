@@ -1,6 +1,6 @@
 Falsifies `universal_serial_bus_host::verification::a_hub_port_step_is_total_and_stays_in_bounds`.
 
-The defect: the plan gives up on a reset only after its time passes the timeout rather than when it reaches it, so it waits one more poll, past the 800 milliseconds it promises.
+The defect: the plan gives up on a reset only after its time passes the timeout rather than when it reaches it, so it waits one more poll, past the 500 milliseconds it promises.
 
 Expected to fail: the harness's `assert!(stage_in_bounds(next.stage), "the next stage is in bounds")`.
 

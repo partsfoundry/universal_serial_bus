@@ -1268,23 +1268,29 @@ pub const fn clear_port_change(port: NonZeroU8, change: PortChange) -> SetupPack
 }
 
 /// **How long a connection must hold still before the host resets the port**: 100 milliseconds,
-/// the attach debounce interval `TATTDB` (USB 2.0 section 7.1.7.3).
+/// the attach debounce interval `TATTDB` (USB 2.0 section 7.1.7.3). The interval starts when the
+/// host learns of the connection and starts again after a disconnect.
+///
+/// [`PortConnection`] reads the port's status once at each end of the interval. Nothing between
+/// is missed: the hub sets `C_PORT_CONNECTION` on any change of the connection (USB 2.0 section
+/// 11.24.2.7.2.1) and keeps it set until the host clears it, so one read at the end shows any
+/// disconnect within the interval.
 pub const CONNECTION_DEBOUNCE_MILLISECONDS: u16 = 100;
-/// **How often [`PortConnection`] reads a port's status while it debounces a connection**: every
-/// 25 milliseconds, so four steady reads in a row make the 100 milliseconds. The specification
-/// sets no rate; this is Linux's (`HUB_DEBOUNCE_STEP`).
-pub const DEBOUNCE_POLL_MILLISECONDS: u16 = 25;
-/// **How long [`PortConnection`] waits for a connection to hold still** before it gives up: two
-/// seconds, Linux's `HUB_DEBOUNCE_TIMEOUT`. The specification sets no limit.
-pub const DEBOUNCE_TIMEOUT_MILLISECONDS: u16 = 2000;
+/// **How long [`PortConnection`] waits for a connection to hold still** before it gives up: one
+/// second, ten debounce intervals. The specification sets no limit, and neither OpenBSD nor
+/// FreeBSD bounds a debounce, since each waits once and then resets. Ten tries is the bound
+/// OpenBSD's `usbd_reset_port` (`sys/dev/usb/usb_subr.c`) gives a reset.
+pub const DEBOUNCE_TIMEOUT_MILLISECONDS: u16 = 1000;
 /// **How often [`PortConnection`] reads a port's status while the hub resets it**: every 10
 /// milliseconds, the shortest reset a hub drives (`TDRST`, USB 2.0 section 7.1.7.5), so the first
 /// read comes no earlier than a reset can end.
 pub const RESET_POLL_MILLISECONDS: u16 = 10;
-/// **How long [`PortConnection`] waits for a hub to end a port's reset** before it gives up: 800
-/// milliseconds, Linux's `HUB_RESET_TIMEOUT`. A hub drives the reset for 10 to 20 milliseconds
-/// (USB 2.0 section 11.5.1.5), so this leaves room for a slow hub and a slow host.
-pub const RESET_TIMEOUT_MILLISECONDS: u16 = 800;
+/// **How long [`PortConnection`] waits for a hub to end a port's reset** before it gives up: 500
+/// milliseconds, the ten reads 50 milliseconds apart (`USB_PORT_RESET_DELAY`, `sys/dev/usb/usb.h`)
+/// of OpenBSD's `usbd_reset_port` (`sys/dev/usb/usb_subr.c`); NetBSD's is the same. A hub drives
+/// the reset for 10 to 20 milliseconds (`TDRST`, USB 2.0 section 11.5.1.5 and Table 7-13), so this
+/// leaves room for a slow hub and a slow host.
+pub const RESET_TIMEOUT_MILLISECONDS: u16 = 500;
 /// **How long a device may take to recover from a reset** before the host sends it a request:
 /// 10 milliseconds, the reset recovery time `TRSTRCY` (USB 2.0 sections 7.1.7.5 and 9.2.6.2).
 pub const RESET_RECOVERY_MILLISECONDS: u16 = 10;
@@ -1385,7 +1391,7 @@ impl core::fmt::Display for PortConnectionError {
             Self::Status(refusal) => refusal.fmt(f),
             Self::NotPowered => f.write_str("the port has no power"),
             Self::ConnectionUnstable => {
-                f.write_str("the connection did not hold still for 100 milliseconds in 2 seconds")
+                f.write_str("the connection did not hold still for 100 milliseconds in 1 second")
             }
             Self::ResetTimedOut => f.write_str("the hub did not end the port's reset in time"),
             Self::NotEnabled => f.write_str("the reset ended with the port disabled"),
@@ -1403,11 +1409,10 @@ pub(crate) enum Phase {
     /// The first read after a status change bit: a connection change starts a debounce; any
     /// other change is cleared and reported.
     Changed,
-    /// Waiting for the connection to hold still. `connected` is the state the last read showed,
-    /// `None` before the first; `steady` how long it has held.
+    /// Waiting for the connection to hold still for one debounce interval. `connected` is the
+    /// state the read at the start of the interval showed, `None` before the first read.
     Debounce {
         elapsed: u16,
-        steady: u16,
         connected: Option<bool>,
     },
     /// The hub is resetting the port.
@@ -1501,7 +1506,6 @@ impl PortConnection {
             port,
             stage: Stage::ReadStatus(Phase::Debounce {
                 elapsed: 0,
-                steady: 0,
                 connected: None,
             }),
         }
@@ -1617,26 +1621,17 @@ fn decide(
             status,
             Phase::Debounce {
                 elapsed: 0,
-                steady: 0,
                 connected: None,
             },
         ),
-        Phase::Debounce {
-            elapsed,
-            steady,
-            connected,
-        } => {
+        Phase::Debounce { elapsed, connected } => {
             if !status.is_powered() {
                 return Err(PortConnectionError::NotPowered);
             }
             let now = status.is_connected();
-            let steady = match connected {
-                Some(before) if before == now && !connection_changed => {
-                    steady + DEBOUNCE_POLL_MILLISECONDS
-                }
-                _ => 0,
-            };
-            if steady >= CONNECTION_DEBOUNCE_MILLISECONDS {
+            // The connection held still for the whole interval when this read shows what the
+            // last one did and the hub saw no change between them.
+            if connected == Some(now) && !connection_changed {
                 if now {
                     next(Stage::Reset)
                 } else {
@@ -1646,10 +1641,9 @@ fn decide(
                 Err(PortConnectionError::ConnectionUnstable)
             } else {
                 next(Stage::Wait {
-                    milliseconds: DEBOUNCE_POLL_MILLISECONDS,
+                    milliseconds: CONNECTION_DEBOUNCE_MILLISECONDS,
                     phase: Phase::Debounce {
-                        elapsed: elapsed + DEBOUNCE_POLL_MILLISECONDS,
-                        steady,
+                        elapsed: elapsed + CONNECTION_DEBOUNCE_MILLISECONDS,
                         connected: Some(now),
                     },
                 })
@@ -2456,14 +2450,61 @@ mod tests {
         assert_eq!(ended, PortProgress::Enabled { speed: Speed::Full });
         assert_eq!(hub.resets, 1);
         assert_eq!(hub.change, 0, "every change bit cleared");
-        // Five reads 25 ms apart make 100 ms steady after the first; then the reset's polls and
-        // the recovery.
+        // Two reads one debounce interval apart, then the reset's polls and the recovery.
         assert_eq!(
             hub.waited,
-            4 * u32::from(DEBOUNCE_POLL_MILLISECONDS)
+            u32::from(CONNECTION_DEBOUNCE_MILLISECONDS)
                 + 2 * u32::from(RESET_POLL_MILLISECONDS)
                 + u32::from(RESET_RECOVERY_MILLISECONDS)
         );
+    }
+
+    /// A connection the hub saw change during the interval, though it reads the same at both
+    /// ends, restarts the interval (USB 2.0 section 7.1.7.3): the plan waits a second interval
+    /// before it resets.
+    #[test]
+    fn a_change_within_the_interval_restarts_it() {
+        let mut plan = PortConnection::new(port(1));
+        let mut reads = 0;
+        let mut waited = 0u32;
+        let ended = loop {
+            let reply: &[u8] = match plan.next_action() {
+                PortAction::Wait { milliseconds } => {
+                    waited += u32::from(milliseconds);
+                    &[]
+                }
+                PortAction::Request(packet) if packet.request == GET_STATUS => {
+                    reads += 1;
+                    // Connected and powered at every read; the second read also shows that the
+                    // connection went away and came back since the first.
+                    if reads == 2 {
+                        &[0x01, 0x01, 0x01, 0]
+                    } else {
+                        &[0x01, 0x01, 0, 0]
+                    }
+                }
+                PortAction::Request(packet) if packet.request == SET_FEATURE => break reads,
+                PortAction::Request(_) => &[],
+            };
+            match plan.consume(reply).unwrap() {
+                PortProgress::Continue(next) => plan = next,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(ended, 3, "the reset follows the third read, not the second");
+        assert_eq!(waited, 2 * u32::from(CONNECTION_DEBOUNCE_MILLISECONDS));
+    }
+
+    /// The timings, each against its source: `TATTDB` (USB 2.0 section 7.1.7.3), ten debounce
+    /// intervals, the ten 50 millisecond reads of OpenBSD's `usbd_reset_port`, the shortest
+    /// `TDRST` (section 7.1.7.5) and `TRSTRCY` (section 7.1.7.5).
+    #[test]
+    fn the_timings_are_those_their_sources_give() {
+        assert_eq!(CONNECTION_DEBOUNCE_MILLISECONDS, 100);
+        assert_eq!(DEBOUNCE_TIMEOUT_MILLISECONDS, 10 * 100);
+        assert_eq!(RESET_TIMEOUT_MILLISECONDS, 10 * 50);
+        assert_eq!(RESET_POLL_MILLISECONDS, 10);
+        assert_eq!(RESET_RECOVERY_MILLISECONDS, 10);
     }
 
     #[test]
