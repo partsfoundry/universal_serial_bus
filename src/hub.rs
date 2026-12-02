@@ -10,8 +10,9 @@
 //! read once and acknowledged once.
 //!
 //! A device found behind a port is enumerated the way any device is: after the port is reset and
-//! enabled, the device answers at address 0, and the host reads its descriptors with the chapter 9
-//! requests of [`crate::request`]. This module holds only what chapter 11 adds.
+//! enabled, the device answers at address 0, and the host follows the plan of
+//! [`crate::enumeration`] at the speed [`PortStatus::speed`] names. This module holds only what
+//! chapter 11 adds.
 //!
 //! Every byte this module parses came from a hub a stranger plugged in, so each parser checks the
 //! length before it reads and refuses with a [`HubError`] that names what was wrong. Bits the
