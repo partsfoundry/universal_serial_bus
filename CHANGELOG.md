@@ -105,8 +105,8 @@ sentence beside it.
 - The `hub` module brings a port up as well as reading it. `power_on_every_port` powers a hub's
   ports. `PortConnection` (`new`, `changed`, `port`, `next_action`, `consume`, with `PortAction`,
   `PortProgress` and `PortConnectionError`) debounces a connection, resets the port, and waits for
-  the reset to end and the device to recover. It clears every change bit, so a host follows
-  chapter 11's timing without writing it. The timing constants are
+  the reset to end and the device to recover, clearing every change bit on the way. A host thus
+  follows chapter 11's timing without writing it. The timing constants are
   `CONNECTION_DEBOUNCE_MILLISECONDS`, `DEBOUNCE_TIMEOUT_MILLISECONDS`, `RESET_POLL_MILLISECONDS`,
   `RESET_TIMEOUT_MILLISECONDS` and `RESET_RECOVERY_MILLISECONDS`. Each comes from USB 2.0 or
   OpenBSD, except the debounce limit of ten intervals, which is the crate's own. A

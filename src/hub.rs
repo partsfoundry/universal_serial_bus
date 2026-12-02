@@ -1368,11 +1368,13 @@ pub enum PortProgress {
 /// **Why a port could not be brought up.** A later release may add a refusal, so a `match` on
 /// it ends in a wildcard arm.
 ///
-/// The plan clears each change bit it reads before it decides, so after any refusal but a
-/// refused first status reply, the hub does not name the port again for the changes it reported.
-/// After [`PortConnectionError::ResetTimedOut`] the hub may still be resetting the port and may
-/// set `C_PORT_RESET` later. To try the port again, the host starts a new plan with
-/// [`PortConnection::new`]; otherwise it leaves the port alone.
+/// The plan clears each change bit it reads before it decides. So after any refusal but a refused
+/// status reply, the hub does not name the port again for the changes it reported.
+///
+/// After [`PortConnectionError::ResetTimedOut`] the port may be enabled, with a device answering
+/// at address 0, or the hub may still be resetting it. Before the host resets another port, it
+/// disables this one with [`clear_port_feature`] and [`PortFeature::Enable`]. To try the port
+/// again, the host starts a new plan with [`PortConnection::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PortConnectionError {
@@ -1383,7 +1385,9 @@ pub enum PortConnectionError {
     /// The connection did not hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`] within
     /// [`DEBOUNCE_TIMEOUT_MILLISECONDS`].
     ConnectionUnstable,
-    /// The hub was still resetting the port after [`RESET_TIMEOUT_MILLISECONDS`].
+    /// The hub did not report the end of the reset (`C_PORT_RESET`) within
+    /// [`RESET_TIMEOUT_MILLISECONDS`]. It may still be resetting the port, or it may have enabled
+    /// the port without setting the bit.
     ResetTimedOut,
     /// The hub ended the reset without enabling the port, which it does when the device does not
     /// answer the reset as a device of any speed should.
@@ -1458,8 +1462,9 @@ pub(crate) enum Stage {
 /// 7.1.7.3, 7.1.7.5 and 11.24.2). The plan reads the port's status and clears every change bit it
 /// reports. It waits for the connection to hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`],
 /// resets the port and waits for the hub to end the reset. Then it checks that the port is
-/// enabled and waits the reset recovery time. It ends in [`PortProgress::Enabled`] with the device's speed, and the host then
-/// enumerates the device at address 0 at that speed, routed to this port.
+/// enabled and waits the reset recovery time. It ends in [`PortProgress::Enabled`] with the
+/// device's speed, and the host then enumerates the device at address 0 at that speed, routed to
+/// this port.
 ///
 /// It is pure computation: it builds each request and reads each reply, and the host carries the
 /// requests and keeps the time. [`PortConnection::consume`] takes the plan by value, so a plan
@@ -2594,6 +2599,81 @@ mod tests {
             Err(PortConnectionError::ResetTimedOut)
         );
         assert_eq!(hub.resets, 1);
+        assert_eq!(
+            hub.waited,
+            u32::from(CONNECTION_DEBOUNCE_MILLISECONDS) + u32::from(RESET_TIMEOUT_MILLISECONDS)
+        );
+    }
+
+    /// Drive a plan from power-on against a port that is connected and powered until it is reset,
+    /// then answers the status reads after reset `n` from `after_reset[n - 1]`, repeating the
+    /// last reply. Returns how the plan ended, the number of resets and the total wait.
+    fn scripted(
+        after_reset: &[&[[u8; 4]]],
+    ) -> (Result<PortProgress, PortConnectionError>, usize, u32) {
+        let mut plan = PortConnection::new(port(1));
+        let (mut resets, mut reads, mut waited) = (0usize, 0usize, 0u32);
+        for _ in 0..1000 {
+            let reply: [u8; 4];
+            let bytes: &[u8] = match plan.next_action() {
+                PortAction::Wait { milliseconds } => {
+                    waited += u32::from(milliseconds);
+                    &[]
+                }
+                PortAction::Request(packet) if packet.request == GET_STATUS => {
+                    reply = match resets {
+                        0 => [0x01, 0x01, 0, 0],
+                        n => {
+                            let replies = after_reset[n - 1];
+                            reads += 1;
+                            replies[(reads - 1).min(replies.len() - 1)]
+                        }
+                    };
+                    &reply
+                }
+                PortAction::Request(packet) if packet.request == SET_FEATURE => {
+                    resets += 1;
+                    reads = 0;
+                    &[]
+                }
+                PortAction::Request(_) => &[],
+            };
+            match plan.consume(bytes) {
+                Ok(PortProgress::Continue(next)) => plan = next,
+                ended => return (ended, resets, waited),
+            }
+        }
+        panic!("the plan did not end");
+    }
+
+    /// An enabled port whose `C_PORT_RESET` arrives a few reads late is enabled once it arrives.
+    #[test]
+    fn a_reset_change_arriving_late_enables_the_port() {
+        let enabled = [0x03, 0x01, 0, 0];
+        let reset_ended = [0x03, 0x01, 0x10, 0];
+        let (ended, resets, waited) = scripted(&[&[enabled, enabled, enabled, reset_ended]]);
+        assert_eq!(ended, Ok(PortProgress::Enabled { speed: Speed::Full }));
+        assert_eq!(resets, 1);
+        assert_eq!(
+            waited,
+            u32::from(CONNECTION_DEBOUNCE_MILLISECONDS)
+                + 4 * u32::from(RESET_POLL_MILLISECONDS)
+                + u32::from(RESET_RECOVERY_MILLISECONDS)
+        );
+    }
+
+    /// A connection change read during a reset starts the debounce again, whatever else the read
+    /// shows: with the reset ended and the port enabled, or with the reset still running.
+    #[test]
+    fn a_connection_change_during_the_reset_wins_over_the_reset() {
+        let enabled = [0x03, 0x01, 0x10, 0];
+        for replug in [[0x03, 0x01, 0x11, 0], [0x11, 0x01, 0x01, 0]] {
+            // After the replug read, the debounce reads see the reset over, then the second
+            // reset ends normally.
+            let (ended, resets, _) = scripted(&[&[replug, [0x01, 0x01, 0, 0]], &[enabled]]);
+            assert_eq!(ended, Ok(PortProgress::Enabled { speed: Speed::Full }));
+            assert_eq!(resets, 2, "{replug:?}");
+        }
     }
 
     /// A device replugged while the hub resets its port is a new connection: the plan clears the
@@ -2762,6 +2842,10 @@ mod tests {
         assert_eq!(
             PortConnectionError::from(HubError::NoPorts).to_string(),
             HubError::NoPorts.to_string()
+        );
+        assert_eq!(
+            PortConnectionError::ConnectionUnstable.to_string(),
+            "the connection did not hold still for 100 milliseconds in 1000 milliseconds"
         );
     }
 }

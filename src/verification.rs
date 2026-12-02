@@ -862,8 +862,25 @@ fn a_hub_port_step_is_total_and_stays_in_bounds() {
             "enabled only after recovery"
         );
     }
-    // Not vacuous: some step asks for a reset, and some ends at a timeout.
+    // Not vacuous: some step asks for a reset, some ends at a timeout, and some starts the
+    // debounce again after a connection change read during a reset.
     kani::cover!(reset_asked);
+    kani::cover!(matches!(
+        (stage, result),
+        (
+            Stage::Clear {
+                phase: Phase::Resetting { .. },
+                ..
+            },
+            Ok(PortProgress::Continue(PortConnection {
+                stage: Stage::Wait {
+                    phase: Phase::Debounce { .. },
+                    ..
+                },
+                ..
+            }))
+        )
+    ));
     kani::cover!(matches!(
         result,
         Err(super::hub::PortConnectionError::ResetTimedOut)
