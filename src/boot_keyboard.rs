@@ -53,8 +53,6 @@ pub const SUBCLASS_BOOT: u8 = 1;
 pub const PROTOCOL_KEYBOARD: u8 = 1;
 
 /// The class request `SET_REPORT` (HID 1.11 section 7.2.2).
-///
-/// Name: provisional.
 pub const SET_REPORT: u8 = 0x09;
 /// The class request `SET_IDLE` (HID 1.11 section 7.2.4).
 pub const SET_IDLE: u8 = 0x0a;
@@ -312,9 +310,6 @@ pub const fn set_idle_forever(interface: u8) -> SetupPacket {
 const OUTPUT_REPORT: u16 = 2;
 
 /// How many bytes the boot keyboard's output report holds (HID 1.11 Appendix B.1).
-///
-/// Name: provisional. `OUTPUT_REPORT_BYTES` was the other candidate; [`REPORT_BYTES`] beside it is
-/// the input report's length, which would then read as both.
 pub const LIGHTS_BYTES: usize = 1;
 
 /// **Which of a boot keyboard's five lights are lit**: its output report (HID 1.11 Appendix B.1).
@@ -323,10 +318,6 @@ pub const LIGHTS_BYTES: usize = 1;
 ///
 /// The crate keeps no lock state: which locks are on is the caller's, and so is what they do to a
 /// key.
-///
-/// Name: provisional. `OutputReport` was the other candidate, for the specification's word, and it
-/// says which way the bytes go and not what they mean. The fields spell out the
-/// keycaps' Num and Caps.
 ///
 /// # Examples
 ///
@@ -377,9 +368,6 @@ impl Lights {
 /// its data stage is the one byte of [`Lights::to_le_bytes`]. A keyboard may stall it, or take it
 /// and light nothing, and goes on sending reports either way; whether the host goes on after a
 /// stall is the host's choice.
-///
-/// Name: provisional. `set_output_report` was the other candidate; this one says what the report
-/// does, as [`set_idle_forever`] does.
 ///
 /// # Examples
 ///
