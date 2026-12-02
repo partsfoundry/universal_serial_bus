@@ -102,7 +102,7 @@ fn walk(configuration: &[u8]) {
         assert!(device.maximum_packet_bytes != 0 && device.report_descriptor_bytes != 0);
     }
     if let Ok(serial) = find_abstract_control_model(configuration) {
-        assert!(serial.notification & 0x80 != 0 && serial.notification & 0x0f != 0);
+        assert!(serial.notification_endpoint & 0x80 != 0 && serial.notification_endpoint & 0x0f != 0);
         assert!(serial.bulk_in & 0x80 != 0 && serial.bulk_in & 0x0f != 0);
         assert!(serial.bulk_out & 0x80 == 0 && serial.bulk_out & 0x0f != 0);
         assert!(serial.protocol <= MAXIMUM_SERIAL_PROTOCOL);
