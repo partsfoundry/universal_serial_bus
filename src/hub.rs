@@ -2498,13 +2498,29 @@ mod tests {
         assert_eq!(hub.resets, 0);
     }
 
+    /// A reset that ends with the port disabled but without its change bit is waited on to the
+    /// timeout, not taken as the end of the reset.
+    #[test]
+    fn a_reset_ending_without_its_change_bit_times_out() {
+        let mut hub = FakePort::new(0x0101, 0x0001);
+        hub.after_reset = (0x0101, 0);
+        assert_eq!(
+            hub.run(PortConnection::new(port(1))),
+            Err(PortConnectionError::ResetTimedOut)
+        );
+        assert_eq!(hub.resets, 1);
+    }
+
     /// A connection that changes on every read never holds still, and the plan gives up after its
     /// timeout without resetting.
     #[test]
     fn a_bouncing_connection_times_out_without_a_reset() {
         let mut plan = PortConnection::new(port(1));
         let mut waited = 0u32;
+        let mut steps = 0;
         let ended = loop {
+            steps += 1;
+            assert!(steps < 1000, "the plan never ended");
             let reply: &[u8] = match plan.next_action() {
                 PortAction::Wait { milliseconds } => {
                     waited += u32::from(milliseconds);
