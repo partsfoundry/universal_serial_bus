@@ -54,7 +54,8 @@ Each device class is a module of its own. There are six today:
   (`find_boot_keyboard`), and refuses with its own error, `BootKeyboardError`. It builds the class
   requests `SET_PROTOCOL` and `SET_IDLE`. It parses the eight-byte boot report and computes the
   difference of two reports as an iterator of press and release events in HID usages. `evdev_code`
-  maps a usage to a Linux evdev key code, for a keymap that already reads those.
+  maps a usage to an evdev key code: the `KEY_*` numbers of the evdev input interface, as FreeBSD's
+  `sys/dev/evdev/input-event-codes.h` lists them, for a keymap that already reads those.
 - `boot_mouse`, a mouse that speaks the HID boot protocol. It finds the mouse's interrupt `IN`
   endpoint on the configuration walk (`find_boot_mouse`) and refuses with its own error,
   `BootMouseError`. It parses the boot report of at least three bytes: the buttons, then the moves
@@ -62,14 +63,18 @@ Each device class is a module of its own. There are six today:
   module's `set_boot_protocol` and `set_idle_forever`, which build the same requests for any boot
   interface.
 - `hub`, a USB 2.0 hub, from chapter 11. It parses the hub descriptor (`HubDescriptor`): the port
-  count, how the hub switches power and reports over-current, how long a port takes to power up,
-  and which ports hold a device that cannot be unplugged. It builds the class requests
-  `GetHubDescriptor`, `GetHubStatus`, `GetPortStatus`, `SetPortFeature` and `ClearPortFeature`.
-  It parses the hub's and a port's status and change bits (`HubStatus`, `PortStatus`), and reads the
+  count, how the hub switches power and reports over-current, how long a port takes to power up, and
+  which ports hold a device that cannot be unplugged. It builds the class requests
+  `GetHubDescriptor`, `GetHubStatus`, `GetPortStatus`, `SetPortFeature` and `ClearPortFeature`. It
+  parses the hub's and a port's status and change bits (`HubStatus`, `PortStatus`), and reads the
   status change bitmap the hub's interrupt endpoint sends as an iterator of the hub and the ports
-  that changed. `find_hub` finds that endpoint on the configuration walk. Its refusals are
-  `HubError`. It refuses the USB 3 hub descriptor, and names the transaction translator fields a
-  high-speed hub carries without driving the translator.
+  that changed. `find_hub` finds that endpoint on the configuration walk. `power_on_every_port`
+  powers the ports, and `PortConnection` brings one port from a connection to a device the host can
+  enumerate at address 0. It debounces the connection, resets the port, and waits for the reset to
+  end and for the device to recover. It clears every change bit on the way, and gives the host a
+  plan of requests and waits to carry out. Its refusals are `HubError` and `PortConnectionError`. It
+  refuses the USB 3 hub descriptor, and names the transaction translator fields a high-speed hub
+  carries without driving the translator.
 - `mass_storage`, a storage device on the bulk-only transport. It finds the interface's bulk `IN`
   and bulk `OUT` endpoints on the configuration walk (`find_mass_storage`), reports the command set
   the device names, and refuses with its own error, `MassStorageError`. It builds the transport's
@@ -182,6 +187,7 @@ fn main() -> Result<(), HubError> {
     assert!(status.is_connected() && status.has_changed(PortChange::Connection));
 
     // Acknowledge the change, then reset the port so the device answers at address 0.
+    // `PortConnection::changed(port)` carries out these steps, with the debounce and the waits.
     let _acknowledge = clear_port_change(port, PortChange::Connection);
     let _reset = set_port_feature(port, PortFeature::Reset);
     Ok(())
@@ -190,7 +196,7 @@ fn main() -> Result<(), HubError> {
 
 ## What is proven
 
-Twenty-nine [Kani](https://github.com/model-checking/kani) harnesses: fifteen in
+Thirty-two [Kani](https://github.com/model-checking/kani) harnesses: sixteen in
 `src/verification.rs`, and each later module's in a `verification` module at the end of its own
 file. Each proof holds for every input up to the bound it names. Five are about the descriptors of
 chapter 9:
@@ -239,9 +245,9 @@ in the proof:
   suspended, only from address, and a device starts in attached. By induction, no sequence of
   events of any length reaches configured without passing through address.
 
-The other eighteen are about the class modules: two each about the boot keyboard's match, the
-boot report and the boot mouse, and three each about the hub, mass storage, any human interface
-device and a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
+The other twenty-two are about the class modules. Two each are about the boot keyboard's match,
+the boot report and the boot mouse, four each about the hub and mass storage, five about any human
+interface device and three about a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
 one is what a real composite device sends; unit tests and a fuzz target in `fuzz/` reach those. The
@@ -270,7 +276,7 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all thirty-one harnesses. On a Linux `x86_64` host that takes about 20
+crate's directory, runs all thirty-two harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
@@ -311,8 +317,14 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   `HubError::SuperSpeedHub`, and nothing reads a USB 3 port's status. The hub module builds no
   transaction translator request and selects no alternate setting, so a hub with a translator per
   port runs with one shared translator. It reads no `PortPwrCtrlMask`, builds neither the port test
-  nor the port indicator request, and leaves power budgeting and the timing of power-on and reset
-  to the host.
+  nor the port indicator request, and leaves power budgeting to the host. `PortConnection` clears
+  every change bit it reads, but reports a change other than a connection change only when no
+  connection change came with it, and only in `PortProgress::OtherChange`. It clears a change that
+  comes during a debounce or a reset, such as an over-current, without reporting it. It does not
+  power a port again, and it suspends and resumes no port. The specification sets no limit on the
+  debounce or the reset, so the plan's limits are its own: ten debounce intervals, and the 500
+  milliseconds OpenBSD's `usbd_reset_port` gives a reset. The plan resets a port without end when its
+  connection changes during every reset.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
   subclass 1, protocol 1), parses no HID report descriptor (`human_interface_device` reads one), and
   refuses a device with no boot interface as `BootKeyboardError::NoBootKeyboard`.

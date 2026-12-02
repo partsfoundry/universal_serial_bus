@@ -101,7 +101,16 @@ sentence beside it.
   port's status and change bits, and the status change bitmap. It finds the status change endpoint
   with `find_hub` and builds the class requests a host sends a hub. Its refusals are `HubError`, and it
   refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the bitmap
-  reader never past the port count and the match an interrupt `IN`. The configuration fuzz target
+  reader never past the port count and the match an interrupt `IN`.
+- The `hub` module brings a port up as well as reading it. `power_on_every_port` powers a hub's
+  ports. `PortConnection` (`new`, `changed`, `port`, `next_action`, `consume`, with `PortAction`,
+  `PortProgress` and `PortConnectionError`) debounces a connection, resets the port, and waits for
+  the reset to end and the device to recover, clearing every change bit on the way. A host thus
+  follows chapter 11's timing without writing it. The timing constants are
+  `CONNECTION_DEBOUNCE_MILLISECONDS`, `DEBOUNCE_TIMEOUT_MILLISECONDS`, `RESET_POLL_MILLISECONDS`,
+  `RESET_TIMEOUT_MILLISECONDS` and `RESET_RECOVERY_MILLISECONDS`. Each comes from USB 2.0 or
+  OpenBSD, except the debounce limit of ten intervals, which is the crate's own. A
+  fourth harness proves each step of the plan total and in bounds. The configuration fuzz target
   reaches it too.
 - `ReportField::usages` yields every usage of a field in item order, as a `Usages` iterator that
   expands each `Usage Minimum` to `Usage Maximum` range as the caller reads it. A field may mix

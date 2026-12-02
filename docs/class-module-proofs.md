@@ -25,7 +25,7 @@ Two are about the boot report:
   byte 0 sets its bit or a key slot carries its usage. Releases follow, then presses, each naming a
   usage other than a modifier held in exactly one of the two reports.
 
-Three are about the hub:
+Four are about the hub:
 
 - `the_hub_parsers_are_total`: for every byte string of up to 39 bytes, the hub descriptor, port
   status and hub status parsers never panic. 39 bytes holds the descriptor of a hub of 255 ports.
@@ -35,6 +35,13 @@ Three are about the hub:
 - `the_hub_match_is_total_and_accepts_only_an_interrupt_in`: for every configuration of up to 25
   bytes, `find_hub` never panics, and what it accepts is an interrupt `IN` endpoint numbered above
   zero with room for a bitmap.
+- `a_hub_port_step_is_total_and_stays_in_bounds`: from every stage the port plan can stand in, and
+  for every reply of up to 4 bytes, one step of `PortConnection` never panics. Its debounce and
+  reset times never pass their timeouts and stay whole multiples of their step. It clears a change
+  bit only when the port reported it, and every request goes to its own port. It resets a port
+  only after a status read showed a device connected to a powered port. By induction every run of
+  the plan stays in bounds. The harness does not prove that a run ends, since a hub may report a
+  new connection during each reset.
 
 Two are about the boot mouse, in `src/boot_mouse.rs`:
 
