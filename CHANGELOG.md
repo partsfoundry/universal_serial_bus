@@ -47,8 +47,8 @@ sentence beside it.
   `SetupPacket::parse`.
 - `DeviceDescriptor` carries the subclass, protocol, device release and three string indexes, and
   `ConfigurationHeader` the attributes and maximum power code.
-- `Descriptors` walks a configuration one descriptor at a time, and `find_boot_keyboard` walks with
-  it, so a caller looking for a mouse or a hub reuses the proven walk.
+- `Descriptors` walks a configuration one descriptor at a time, and `ConfigurationWalk` is built
+  on it, so a caller looking for a mouse or a hub reuses the proven walk.
 - Every fallible function documents its errors, every public function has an example, and the
   README is the crate page.
 - The package ships only the source, the README, the changelog and the licenses.
@@ -88,7 +88,7 @@ sentence beside it.
   those eight before it knows the packet size. It checks the length and type first.
 - `changes` reads a modifier usage in a key slot as that modifier. One key given as a bit and a
   usage now yields one press, not two.
-- The BUGS entry and `find_boot_keyboard` state which endpoint the walk answers.
+- The README's BUGS section and `find_boot_keyboard` state which endpoint the walk answers.
 - The `SET_IDLE` and `SET_PROTOCOL` texts follow the Human Interface Device (HID) class
   definition 1.11. The report parser says why it skips byte 1.
 - The README states how to fuzz and how Rust 1.84 fails. It lists every Kani warning.
@@ -128,7 +128,7 @@ sentence beside it.
   of the wrong length or a number above 15. Each answered `None` for several causes before.
 - `set_control_line_state` takes `ControlLines`, which names data terminal ready and request to
   send, in place of two bare flags.
-- `human_interface_device::Item` is non-exhaustive, as every other public struct is.
+- `human_interface_device::Item` is non-exhaustive, so a later release can add a field.
 - `hub::PortChange` is non-exhaustive, so a later release can add `C_PORT_L1` from the Link
   Power Management addendum without breaking a caller, and `PortChange::ALL` is gone:
   `PortStatus::changes` yields every change a port has set. Each change names its bit and its
