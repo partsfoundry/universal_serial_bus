@@ -823,8 +823,8 @@ fn a_change_within_the_interval_restarts_it() {
 }
 
 /// The timings, written out so that a change to one is a change to this test as well:
-/// `TATTDB` (USB 2.0 section 7.1.7.3), ten debounce intervals, the ten 50 millisecond reads
-/// of OpenBSD's `usbd_reset_port`, the shortest `TDRST` (section 7.1.7.5) and OpenBSD's
+/// `TATTDB` (USB 2.0 section 7.1.7.3), ten debounce intervals, the 500 milliseconds of the ten
+/// reads of OpenBSD's `usbd_reset_port`, the shortest `TDRST` (section 7.1.7.5) and OpenBSD's
 /// `USB_PORT_RESET_RECOVERY`.
 #[test]
 fn the_timings_are_those_their_sources_give() {
@@ -953,6 +953,16 @@ fn a_reset_change_arriving_late_enables_the_port() {
     );
 }
 
+/// A `C_PORT_RESET` read while `PORT_RESET` still reads set ends the reset all the same, as
+/// OpenBSD's `usbd_reset_port` reads only the change bit: the bit is cleared once read, so a plan
+/// that waited for `PORT_RESET` to fall would time out on an enabled port.
+#[test]
+fn a_reset_change_ends_the_reset_whatever_the_reset_bit_reads() {
+    let (ended, resets, _) = scripted(&[&[[0x13, 0x01, 0x10, 0]]]);
+    assert_eq!(ended, Ok(PortProgress::Enabled { speed: Speed::Full }));
+    assert_eq!(resets, 1);
+}
+
 /// A connection change read during a reset starts the debounce again, whatever else the read
 /// shows: with the reset ended and the port enabled, or with the reset still running.
 #[test]
@@ -1054,7 +1064,10 @@ fn a_reset_that_never_ends_times_out() {
         hub.run(PortConnection::new(port(1))),
         Err(PortConnectionError::ResetTimedOut)
     );
-    assert!(hub.waited >= u32::from(RESET_TIMEOUT_MILLISECONDS));
+    assert_eq!(
+        hub.waited,
+        u32::from(CONNECTION_DEBOUNCE_MILLISECONDS) + u32::from(RESET_TIMEOUT_MILLISECONDS)
+    );
 }
 
 #[test]
@@ -1078,13 +1091,24 @@ fn a_device_unplugged_during_the_reset_leaves_the_port_empty() {
     assert_eq!(hub.change, 0);
 }
 
-/// A change bit that is not a connection change is cleared, and the device keeps its port:
-/// no reset.
+/// A change bit that is not a connection change is cleared and reported with the status, and the
+/// port is not reset.
+/// A port the hub disabled reports `C_PORT_ENABLE` with the port no longer enabled; the plan
+/// clears the bit and hands the status back for the host to tear the device down.
+#[test]
+fn a_port_the_hub_disabled_is_reported_with_its_status() {
+    let mut hub = FakePort::new(0x0101, 0x0002);
+    let ended = hub.run(PortConnection::changed(port(2))).unwrap();
+    assert!(matches!(ended, PortProgress::OtherChange(status)
+        if status.has_changed(PortChange::Enable) && !status.is_enabled()));
+    assert_eq!((hub.change, hub.resets, hub.waited), (0, 0, 0));
+}
+
 #[test]
 fn a_change_without_a_connection_change_is_cleared_and_reported() {
     let mut hub = FakePort::new(0x0103, 0x0004 | 0x0008);
     let ended = hub.run(PortConnection::changed(port(5))).unwrap();
-    assert!(matches!(ended, PortProgress::Unchanged(status)
+    assert!(matches!(ended, PortProgress::OtherChange(status)
         if status.has_changed(PortChange::Suspend) && status.has_changed(PortChange::OverCurrent)));
     assert_eq!((hub.change, hub.resets, hub.waited), (0, 0, 0));
 }

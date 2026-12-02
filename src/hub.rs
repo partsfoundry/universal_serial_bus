@@ -1360,8 +1360,12 @@ pub enum PortAction {
 
 /// **What [`PortConnection::consume`] answers**: the plan with its next action, or how the port
 /// ended.
+///
+/// A later release may report how a port ended in a new way, such as a change read during a
+/// debounce or a reset, so a `match` on it ends in a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "the plan continues only through the value `Continue` carries"]
+#[non_exhaustive]
 pub enum PortProgress {
     /// Carry out the returned plan's [`PortConnection::next_action`].
     Continue(PortConnection),
@@ -1376,10 +1380,14 @@ pub enum PortProgress {
     /// Nothing is plugged into the port, or the device was unplugged before its port was enabled.
     /// Every change bit the port reported is cleared. A device the host had on this port is gone.
     Empty,
-    /// A status change that was not a connection change, such as the end of a suspend or an
-    /// over-current: the change bits are cleared, and the device on the port, if any, keeps its
-    /// address. The status is as the hub reported it before the bits were cleared.
-    Unchanged(PortStatus),
+    /// A status change that was not a connection change, such as the end of a suspend, an
+    /// over-current or the hub disabling the port: the change bits are cleared, and the status is
+    /// as the hub reported it before they were. The plan does not say whether the device is still
+    /// usable, so the host reads the status. A port the hub disabled (`C_PORT_ENABLE` with the
+    /// port no longer enabled, USB 2.0 section 11.24.2.7.2.2) or no longer powers, as after an
+    /// over-current, has lost its device: the host tears it down, and powers the port again before
+    /// it starts a new plan.
+    OtherChange(PortStatus),
 }
 
 /// **Why a port could not be brought up.** A later release may add a refusal, so a `match` on
@@ -1389,8 +1397,11 @@ pub enum PortProgress {
 /// status reply, the hub does not name the port again for the changes it reported.
 ///
 /// After [`PortConnectionError::ResetTimedOut`] the port may be enabled, with a device answering
-/// at address 0, or the hub may still be resetting it. Before the host resets another port, it
-/// disables this one with [`clear_port_feature`] and [`PortFeature::Enable`]. To try the port
+/// at address 0, or the hub may still be resetting it. After
+/// [`PortConnectionError::ConnectionUnstable`] the port may be enabled too, when the connection
+/// changed as a reset ended and the debounce that followed never held still. After either, before
+/// the host resets another port, it disables this one with [`clear_port_feature`] and
+/// [`PortFeature::Enable`]. To try the port
 /// again, the host starts a new plan with [`PortConnection::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1492,6 +1503,11 @@ pub(crate) enum Stage {
 /// ([`HubDescriptor::status_changes`]). Only one device may answer at address 0 at a time, so a
 /// host brings up one port and enumerates its device to the end of `SET_ADDRESS` before it resets
 /// the next. [`PortConnection::next_action`] shows the host's loop.
+///
+/// The plan sets no limit on how many times it resets a port. A connection change read during a
+/// reset starts the debounce again, so a hub that reports a new connection during every reset
+/// keeps the plan running; each debounce and each reset is bounded, and the host may give up on
+/// its own clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortConnection {
     pub(crate) port: NonZeroU8,
@@ -1513,7 +1529,7 @@ impl PortConnection {
 
     /// The plan for `port` after the status change endpoint named it: read and clear its
     /// changes, then bring it up if the connection changed, or report
-    /// [`PortProgress::Unchanged`] if not.
+    /// [`PortProgress::OtherChange`] if not.
     pub const fn changed(port: NonZeroU8) -> PortConnection {
         PortConnection {
             port,
@@ -1653,7 +1669,7 @@ fn decide(
     let next = |stage| Ok(PortProgress::Continue(PortConnection { port, stage }));
     let connection_changed = status.has_changed(PortChange::Connection);
     match phase {
-        Phase::Changed if !connection_changed => Ok(PortProgress::Unchanged(status)),
+        Phase::Changed if !connection_changed => Ok(PortProgress::OtherChange(status)),
         Phase::Changed => decide(
             port,
             status,
@@ -1701,10 +1717,11 @@ fn decide(
                         connected: None,
                     },
                 )
-            } else if !status.is_resetting() && status.has_changed(PortChange::Reset) {
+            } else if status.has_changed(PortChange::Reset) {
                 // The hub sets C_PORT_RESET when the port leaves the Resetting state for Enabled
-                // (USB 2.0 section 11.24.2.7.2.5), so the plan waits for that bit, as OpenBSD's
-                // usbd_reset_port does. A hub that sets it with the port disabled has failed the
+                // (USB 2.0 section 11.24.2.7.2.5), so the plan waits for that bit alone, as
+                // OpenBSD's usbd_reset_port does; the bit is cleared once read, so the plan
+                // decides on this read. A hub that sets it with the port disabled has failed the
                 // reset.
                 match (status.is_enabled(), status.speed()) {
                     (true, Some(speed)) => next(Stage::Recover { speed }),
