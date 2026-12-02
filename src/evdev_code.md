@@ -29,9 +29,9 @@ where Linux's table differs (below); the other four agree with it.
 - **A usage whose only match is another page's key takes it.** `Power`, `Help`, `Stop`, `Undo`,
   `Cut`, `Copy`, `Paste` and `Find` (0x66, 0x75, 0x78, 0x7a to 0x7e) each match one header name
   on its face (`KEY_POWER`, `KEY_HELP`, `KEY_STOP`, `KEY_UNDO`, `KEY_CUT`, `KEY_COPY`,
-  `KEY_PASTE`, `KEY_FIND`). The Usage Tables also put those functions on the Generic Desktop and
-  Consumer pages, the header has one name for each, and no keyboard key competes for them. `Keypad Equal Sign` (0x86, footnote 14) is `KEY_KPEQUAL`, as is
-  `Keypad =` (0x67).
+  `KEY_PASTE`, `KEY_FIND`). FreeBSD's `sys/dev/hid/hcons.c` at the header's revision
+  (BSD-2-Clause) maps Consumer page usages to all eight, and no keyboard key competes for them.
+  `Keypad Equal Sign` (0x86, footnote 14) is `KEY_KPEQUAL`, as is `Keypad =` (0x67).
 - **0x74 `Execute` has no code.** No header name matches it.
 - **0x82 to 0x84, the locking Caps, Num and Scroll Lock, have no code.** Footnote 12 says each
   is held in the report while the lock is on, so a press and a release would toggle a keymap
@@ -42,8 +42,9 @@ where Linux's table differs (below); the other four agree with it.
 Linux's `hid_keyboard[]` agrees with this table on 140 of its 144 rows. The four that differ are
 these, and in each the Usage Tables' name decides:
 
-- **0x74 `Execute`** has no code here and is `KEY_OPEN` there. `KEY_OPEN` is the Consumer page's
-  `AC Open` (0x202), and no header name matches Execute.
+- **0x74 `Execute`** has no code here and is `KEY_OPEN` there. The Usage Tables give
+  opening its own usage on the Consumer page, `AC Open` (0x202), which FreeBSD's `hcons.c` maps to
+  `KEY_OPEN`, and no header name matches Execute.
 - **0x76 `Menu`** is `KEY_MENU` here and `KEY_PROPS` there. The names match on their face.
 - **0x77 `Select`** is `KEY_SELECT` here and `KEY_FRONT` there. The names match on their face, and
   Linux's table holds one byte per usage, which cannot hold `KEY_SELECT`, 353.
