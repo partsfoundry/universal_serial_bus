@@ -111,6 +111,11 @@ sentence beside it.
   (`UsageMaximumWithoutMinimum`) and a minimum with no maximum (`UsageMinimumWithoutMaximum`).
   It also refuses a maximum below its minimum (`UsageMaximumBelowMinimum`), which it accepted
   before, and a range across two usage pages (`UsageRangeAcrossPages`).
+- `hub::PortChange` is non-exhaustive, so a later release can add `C_PORT_L1` from the Link
+  Power Management addendum without breaking a caller, and `PortChange::ALL` is gone:
+  `PortStatus::changes` yields every change a port has set. Each change names its bit and its
+  clear selector, 16 to 20, rather than counting them from its place in the list. `StatusChange`
+  stays exhaustive, since a bitmap bit is the hub or a port and nothing else.
 
 ## BUGS
 
