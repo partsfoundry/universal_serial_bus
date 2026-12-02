@@ -331,10 +331,10 @@ pub const LIGHTS_BYTES: usize = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[doc(alias = "LED")]
 pub struct Lights {
-    /// **Num Lock** (`num_lock`, the LED page, usage 0x01, HID Usage Tables 1.5 section 11): bit 0.
+    /// **Num Lock** (`num_lock`, a light, usage 0x01, HID Usage Tables 1.5 section 11): bit 0.
     #[doc(alias = "number_lock")]
     pub num_lock: bool,
-    /// **Caps Lock** (`caps_lock`, the LED page, usage 0x02, HID Usage Tables 1.5 section 11): bit 1.
+    /// **Caps Lock** (`caps_lock`, a light, usage 0x02, HID Usage Tables 1.5 section 11): bit 1.
     #[doc(alias = "capitals_lock")]
     pub caps_lock: bool,
     /// Scroll Lock, bit 2.
