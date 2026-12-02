@@ -72,9 +72,9 @@ Each device class is a module of its own. There are six today:
   powers the ports, and `PortConnection` brings one port from a connection to a device the host can
   enumerate at address 0. It debounces the connection, resets the port, and waits for the reset to
   end and for the device to recover. It clears every change bit on the way, and gives the host a
-  plan of requests and waits to carry out. Its refusals are `HubError` and `PortConnectionError`. It
-  refuses the USB 3 hub descriptor, and names the transaction translator fields a high-speed hub
-  carries without driving the translator.
+  plan of requests and waits to carry out. Its refusals are `HubError`, `StatusReplyError`,
+  `StatusChangeBitmapError` and `PortConnectionError`. It refuses the USB 3 hub descriptor, and
+  names the transaction translator fields a high-speed hub carries without driving the translator.
 - `mass_storage`, a storage device on the bulk-only transport. It finds the interface's bulk `IN`
   and bulk `OUT` endpoints on the configuration walk (`find_mass_storage`), reports the command set
   the device names, and refuses with its own error, `MassStorageError`. It builds the transport's
@@ -167,11 +167,11 @@ status:
 ```rust
 use core::num::NonZeroU8;
 use universal_serial_bus_host::hub::{
-    HubDescriptor, HubError, PortChange, PortFeature, PortStatus, StatusChange, clear_port_change,
+    HubDescriptor, PortChange, PortFeature, PortStatus, StatusChange, clear_port_change,
     get_port_status, set_port_feature,
 };
 
-fn main() -> Result<(), HubError> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     // QEMU's eight-port `usb-hub`, as it answers `GetHubDescriptor`.
     let hub = HubDescriptor::parse(&[0x0a, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff])?;
     assert_eq!(hub.ports, 8);

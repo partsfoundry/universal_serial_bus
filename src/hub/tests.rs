@@ -302,14 +302,11 @@ fn each_hub_status_bit_reads_alone() {
 fn the_status_parsers_refuse_short_replies_and_reserved_bits() {
     for length in 0..STATUS_BYTES {
         let bytes = [0x01, 0x01, 0x01, 0x00];
-        assert_eq!(
-            PortStatus::parse(&bytes[..length]),
-            Err(HubError::StatusTruncated)
-        );
-        assert_eq!(
-            HubStatus::parse(&bytes[..length]),
-            Err(HubError::StatusTruncated)
-        );
+        let truncated = StatusReplyError::Truncated {
+            received_bytes: length,
+        };
+        assert_eq!(PortStatus::parse(&bytes[..length]), Err(truncated));
+        assert_eq!(HubStatus::parse(&bytes[..length]), Err(truncated));
     }
     // A longer reply is read for its first four bytes.
     assert!(
@@ -345,7 +342,7 @@ fn the_status_parsers_refuse_short_replies_and_reserved_bits() {
         if let Err(refusal) = port_change {
             assert_eq!(
                 refusal,
-                HubError::ReservedStatusBits {
+                StatusReplyError::ReservedBits {
                     status: 0,
                     change: word
                 }
@@ -354,7 +351,7 @@ fn the_status_parsers_refuse_short_replies_and_reserved_bits() {
         if let Err(refusal) = hub_status {
             assert_eq!(
                 refusal,
-                HubError::ReservedStatusBits {
+                StatusReplyError::ReservedBits {
                     status: word,
                     change: 0
                 }
@@ -509,14 +506,14 @@ fn the_bitmap_reader_refuses_short_bitmaps_and_ports_past_the_count() {
     let hub = HubDescriptor::parse(&QEMU_USB_HUB_DESCRIPTOR).unwrap();
     assert_eq!(
         hub.status_changes(&[0x08]).unwrap_err(),
-        HubError::BitmapTruncated {
+        StatusChangeBitmapError::Truncated {
             received_bytes: 1,
             bitmap_bytes: 2
         }
     );
     assert_eq!(
         hub.status_changes(&[]).unwrap_err(),
-        HubError::BitmapTruncated {
+        StatusChangeBitmapError::Truncated {
             received_bytes: 0,
             bitmap_bytes: 2
         }
@@ -524,7 +521,7 @@ fn the_bitmap_reader_refuses_short_bitmaps_and_ports_past_the_count() {
     for bit in 1..8 {
         assert_eq!(
             hub.status_changes(&[0x00, 1 << bit]).unwrap_err(),
-            HubError::PortPastCount {
+            StatusChangeBitmapError::PortPastCount {
                 port: 8 + bit,
                 ports: 8
             }
@@ -533,7 +530,7 @@ fn the_bitmap_reader_refuses_short_bitmaps_and_ports_past_the_count() {
     // The lowest bit past the count is the one named.
     assert_eq!(
         hub.status_changes(&[0x00, 0xfe]).unwrap_err(),
-        HubError::PortPastCount { port: 9, ports: 8 }
+        StatusChangeBitmapError::PortPastCount { port: 9, ports: 8 }
     );
     // Seven ports fill one byte, so no bit names a port past the count.
     assert_eq!(hub_of(7).status_changes(&[0xff]).unwrap().count(), 8);
@@ -542,7 +539,7 @@ fn the_bitmap_reader_refuses_short_bitmaps_and_ports_past_the_count() {
         assert!(hub.status_changes(&[((2u16 << ports) - 1) as u8]).is_ok());
         assert_eq!(
             hub.status_changes(&[1 << (ports + 1)]).unwrap_err(),
-            HubError::PortPastCount {
+            StatusChangeBitmapError::PortPastCount {
                 port: ports + 1,
                 ports
             },
@@ -630,29 +627,6 @@ fn the_refusals_name_their_fact() {
             "hub descriptor declares no ports".to_string(),
         ),
         (
-            HubError::StatusTruncated,
-            "status reply shorter than its four bytes".to_string(),
-        ),
-        (
-            HubError::ReservedStatusBits {
-                status: 0x0020,
-                change: 0,
-            },
-            "status reply sets reserved bits: status 0x0020, change 0x0000".to_string(),
-        ),
-        (
-            HubError::BitmapTruncated {
-                received_bytes: 1,
-                bitmap_bytes: 2,
-            },
-            "status change bitmap of 1 bytes is shorter than the 2 bytes its ports need"
-                .to_string(),
-        ),
-        (
-            HubError::PortPastCount { port: 9, ports: 8 },
-            "status change bitmap names port 9 of a hub with 8 ports".to_string(),
-        ),
-        (
             HubError::NoHub,
             "no hub interface in the configuration".to_string(),
         ),
@@ -669,6 +643,49 @@ fn the_refusals_name_their_fact() {
         HubError::from(DescriptorError::NotThatDescriptor),
         HubError::Descriptor(DescriptorError::NotThatDescriptor)
     );
+}
+
+#[test]
+fn the_status_reply_refusals_name_their_fact() {
+    let cases = [
+        (
+            StatusReplyError::Truncated { received_bytes: 2 },
+            "status reply of 2 bytes is shorter than its four bytes".to_string(),
+        ),
+        (
+            StatusReplyError::ReservedBits {
+                status: 0x0020,
+                change: 0,
+            },
+            "status reply sets reserved bits: status 0x0020, change 0x0000".to_string(),
+        ),
+    ];
+    for (refusal, text) in cases {
+        assert_eq!(refusal.to_string(), text);
+        assert!(core::error::Error::source(&refusal).is_none());
+    }
+}
+
+#[test]
+fn the_bitmap_refusals_name_their_fact() {
+    let cases = [
+        (
+            StatusChangeBitmapError::Truncated {
+                received_bytes: 1,
+                bitmap_bytes: 2,
+            },
+            "status change bitmap of 1 bytes is shorter than the 2 bytes its ports need"
+                .to_string(),
+        ),
+        (
+            StatusChangeBitmapError::PortPastCount { port: 9, ports: 8 },
+            "status change bitmap names port 9 of a hub with 8 ports".to_string(),
+        ),
+    ];
+    for (refusal, text) in cases {
+        assert_eq!(refusal.to_string(), text);
+        assert!(core::error::Error::source(&refusal).is_none());
+    }
 }
 
 /// A stand-in hub port for the plan's tests: it answers each request as a USB 2.0 hub does,
@@ -1143,12 +1160,14 @@ fn a_refused_status_reply_ends_the_plan() {
     let plan = PortConnection::new(port(1));
     assert_eq!(
         plan.consume(&[1, 1]),
-        Err(PortConnectionError::Status(HubError::StatusTruncated))
+        Err(PortConnectionError::Status(StatusReplyError::Truncated {
+            received_bytes: 2
+        }))
     );
     assert!(matches!(
         plan.consume(&[0x20, 0, 0, 0]),
         Err(PortConnectionError::Status(
-            HubError::ReservedStatusBits { .. }
+            StatusReplyError::ReservedBits { .. }
         ))
     ));
 }
@@ -1156,7 +1175,7 @@ fn a_refused_status_reply_ends_the_plan() {
 #[test]
 fn each_refusal_prints_one_line() {
     for refusal in [
-        PortConnectionError::Status(HubError::StatusTruncated),
+        PortConnectionError::Status(StatusReplyError::Truncated { received_bytes: 0 }),
         PortConnectionError::NotPowered,
         PortConnectionError::ConnectionUnstable,
         PortConnectionError::ResetTimedOut,
@@ -1164,10 +1183,16 @@ fn each_refusal_prints_one_line() {
     ] {
         let line = refusal.to_string();
         assert!(!line.is_empty() && !line.contains('\n') && !line.ends_with('.'));
+        assert!(core::error::Error::source(&refusal).is_none());
     }
+    let truncated = StatusReplyError::Truncated { received_bytes: 3 };
     assert_eq!(
-        PortConnectionError::from(HubError::NoPorts).to_string(),
-        HubError::NoPorts.to_string()
+        PortConnectionError::from(truncated),
+        PortConnectionError::Status(truncated)
+    );
+    assert_eq!(
+        PortConnectionError::from(truncated).to_string(),
+        truncated.to_string()
     );
     assert_eq!(
         PortConnectionError::ConnectionUnstable.to_string(),

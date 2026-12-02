@@ -17,7 +17,9 @@
 //! reset and the reset recovery, and names each request and each wait for the host to carry out.
 //!
 //! Every byte this module parses came from a hub a stranger plugged in, so each parser checks the
-//! length before it reads and refuses with a [`HubError`] that names what was wrong. Bits the
+//! length before it reads and refuses with an error that names what was wrong. The error is a
+//! [`HubError`] for the configuration and the hub descriptor, a [`StatusReplyError`] for a
+//! `GET_STATUS` reply and a [`StatusChangeBitmapError`] for the status change bitmap. Bits the
 //! specification reserves are refused too, rather than read as something they are not.
 //!
 //! # What this module leaves out
@@ -125,9 +127,14 @@ const PORT_CHANGE_DEFINED: u16 = 0x001f;
 /// reserved.
 const HUB_STATUS_DEFINED: u16 = 0x0003;
 
-/// **Why a hub's descriptor, status reply or status change bitmap was refused.** Each names the fact
-/// a person at the bench needs, because "the devices behind the hub do not work" is the report a
-/// driver would otherwise produce for all of them.
+/// **Why a configuration offered no usable hub, or a hub's descriptor was refused**, from
+/// [`find_hub`] and [`HubDescriptor::parse`]. Each names the fact a person at the bench needs,
+/// because "the devices behind the hub do not work" is the report a driver would otherwise produce
+/// for all of them. A refused status reply is a [`StatusReplyError`], and a refused status change
+/// bitmap a [`StatusChangeBitmapError`]: each entry point refuses only with what it can return.
+/// OpenBSD's hub driver meets the three apart too (`sys/dev/usb/uhub.c`): the descriptor once in
+/// `uhub_attach`, the bitmap in `uhub_intr`, and each port's status reply in `uhub_explore` and
+/// again in `uhub_port_connect`.
 ///
 /// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
 /// arm and a pattern on a variant's fields ends in `..`.
@@ -143,35 +150,6 @@ pub enum HubError {
     SuperSpeedHub,
     /// The hub descriptor declares zero ports. No hub has none.
     NoPorts,
-    /// A `GET_STATUS` reply shorter than its four bytes.
-    StatusTruncated,
-    /// A `GET_STATUS` reply sets a bit the specification reserves, in the status word, the change
-    /// word or both. Both words are given as the hub sent them.
-    #[non_exhaustive]
-    ReservedStatusBits {
-        /// The first word of the reply, `wHubStatus` or `wPortStatus`.
-        status: u16,
-        /// The second word of the reply, `wHubChange` or `wPortChange`.
-        change: u16,
-    },
-    /// The status change bitmap holds fewer bytes than one bit for the hub and one for each port
-    /// needs.
-    #[non_exhaustive]
-    BitmapTruncated {
-        /// How many bytes arrived.
-        received_bytes: u8,
-        /// How many the hub's port count needs.
-        bitmap_bytes: u8,
-    },
-    /// The status change bitmap sets a bit past the hub's last port, naming a port the hub does
-    /// not have.
-    #[non_exhaustive]
-    PortPastCount {
-        /// The port the bit names.
-        port: u8,
-        /// How many ports the hub descriptor declares.
-        ports: u8,
-    },
     /// The configuration has no interface of class 9, subclass 0 at alternate setting 0.
     NoHub,
     /// The hub interface has no interrupt `IN` endpoint that can carry a bitmap, so the hub
@@ -199,23 +177,6 @@ impl core::fmt::Display for HubError {
             Self::Descriptor(refusal) => refusal.fmt(f),
             Self::SuperSpeedHub => f.write_str("a USB 3 hub descriptor, which is not read here"),
             Self::NoPorts => f.write_str("hub descriptor declares no ports"),
-            Self::StatusTruncated => f.write_str("status reply shorter than its four bytes"),
-            Self::ReservedStatusBits { status, change } => write!(
-                f,
-                "status reply sets reserved bits: status {status:#06x}, change {change:#06x}"
-            ),
-            Self::BitmapTruncated {
-                received_bytes,
-                bitmap_bytes,
-            } => write!(
-                f,
-                "status change bitmap of {received_bytes} bytes is shorter than the \
-                 {bitmap_bytes} bytes its ports need"
-            ),
-            Self::PortPastCount { port, ports } => write!(
-                f,
-                "status change bitmap names port {port} of a hub with {ports} ports"
-            ),
             Self::NoHub => f.write_str("no hub interface in the configuration"),
             Self::NoInterruptIn { interface } => {
                 write!(f, "hub interface {interface} has no interrupt in endpoint")
@@ -227,6 +188,98 @@ impl core::fmt::Display for HubError {
 /// A chapter 9 refusal prints as its own refusal, so `source` is `None` for every variant and the
 /// message is not printed twice.
 impl core::error::Error for HubError {}
+
+/// **Why a hub's or a port's `GET_STATUS` reply was refused**, from [`PortStatus::parse`] and
+/// [`HubStatus::parse`].
+///
+/// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
+/// arm and a pattern on a variant's fields ends in `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StatusReplyError {
+    /// The reply is shorter than its four bytes.
+    #[non_exhaustive]
+    Truncated {
+        /// How many bytes arrived.
+        received_bytes: usize,
+    },
+    /// The reply sets a bit the specification reserves, in the status word, the change word or
+    /// both. Both words are given as the hub sent them.
+    #[non_exhaustive]
+    ReservedBits {
+        /// The first word of the reply, `wHubStatus` or `wPortStatus`.
+        status: u16,
+        /// The second word of the reply, `wHubChange` or `wPortChange`.
+        change: u16,
+    },
+}
+
+/// One line in lower case with no closing period, naming the fields a variant carries.
+impl core::fmt::Display for StatusReplyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Truncated { received_bytes } => write!(
+                f,
+                "status reply of {received_bytes} bytes is shorter than its four bytes"
+            ),
+            Self::ReservedBits { status, change } => write!(
+                f,
+                "status reply sets reserved bits: status {status:#06x}, change {change:#06x}"
+            ),
+        }
+    }
+}
+
+/// Neither variant wraps another refusal, so `source` is `None`.
+impl core::error::Error for StatusReplyError {}
+
+/// **Why a status change bitmap was refused**, from [`HubDescriptor::status_changes`].
+///
+/// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
+/// arm and a pattern on a variant's fields ends in `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StatusChangeBitmapError {
+    /// The bitmap holds fewer bytes than one bit for the hub and one for each port needs.
+    #[non_exhaustive]
+    Truncated {
+        /// How many bytes arrived.
+        received_bytes: usize,
+        /// How many the hub's port count needs.
+        bitmap_bytes: usize,
+    },
+    /// The bitmap sets a bit past the hub's last port, naming a port the hub does not have.
+    #[non_exhaustive]
+    PortPastCount {
+        /// The port the bit names.
+        port: u8,
+        /// How many ports the hub descriptor declares.
+        ports: u8,
+    },
+}
+
+/// One line in lower case with no closing period, naming the field a variant carries.
+impl core::fmt::Display for StatusChangeBitmapError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Truncated {
+                received_bytes,
+                bitmap_bytes,
+            } => write!(
+                f,
+                "status change bitmap of {received_bytes} bytes is shorter than the \
+                 {bitmap_bytes} bytes its ports need"
+            ),
+            Self::PortPastCount { port, ports } => write!(
+                f,
+                "status change bitmap names port {port} of a hub with {ports} ports"
+            ),
+        }
+    }
+}
+
+/// Neither variant wraps another refusal, so `source` is `None`.
+impl core::error::Error for StatusChangeBitmapError {}
 
 /// **A hub, and where its status changes arrive.** Everything the driver needs to configure the
 /// hub and the host controller's endpoint. Only [`find_hub`] builds one, so every value describes
@@ -605,9 +658,9 @@ impl HubDescriptor {
     ///
     /// # Errors
     ///
-    /// [`HubError::BitmapTruncated`] when `bitmap` holds fewer than
-    /// [`HubDescriptor::status_change_bytes`] bytes, and [`HubError::PortPastCount`] when a bit
-    /// past the last port is set.
+    /// [`StatusChangeBitmapError::Truncated`] when `bitmap` holds fewer than
+    /// [`HubDescriptor::status_change_bytes`] bytes, and
+    /// [`StatusChangeBitmapError::PortPastCount`] when a bit past the last port is set.
     ///
     /// # Examples
     ///
@@ -615,9 +668,9 @@ impl HubDescriptor {
     ///
     /// ```
     /// use core::num::NonZeroU8;
-    /// use universal_serial_bus_host::hub::{HubDescriptor, HubError, StatusChange};
+    /// use universal_serial_bus_host::hub::{HubDescriptor, StatusChange};
     ///
-    /// # fn main() -> Result<(), HubError> {
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let hub = HubDescriptor::parse(&[10, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff])?;
     /// let mut changes = hub.status_changes(&[0x08, 0x00])?;
     /// assert_eq!(changes.next(), NonZeroU8::new(3).map(StatusChange::Port));
@@ -625,18 +678,21 @@ impl HubDescriptor {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn status_changes<'a>(&self, bitmap: &'a [u8]) -> Result<StatusChanges<'a>, HubError> {
+    pub fn status_changes<'a>(
+        &self,
+        bitmap: &'a [u8],
+    ) -> Result<StatusChanges<'a>, StatusChangeBitmapError> {
         let bytes = self.status_change_bytes();
         let Some(bitmap) = bitmap.get(..bytes) else {
-            return Err(HubError::BitmapTruncated {
-                received_bytes: bitmap.len() as u8,
-                bitmap_bytes: bytes as u8,
+            return Err(StatusChangeBitmapError::Truncated {
+                received_bytes: bitmap.len(),
+                bitmap_bytes: bytes,
             });
         };
         let last = bitmap[bytes - 1];
         let past = last & !((2u16 << (self.ports % 8)) - 1) as u8;
         if past != 0 {
-            return Err(HubError::PortPastCount {
+            return Err(StatusChangeBitmapError::PortPastCount {
                 port: ((bytes - 1) * 8) as u8 + past.trailing_zeros() as u8,
                 ports: self.ports,
             });
@@ -700,14 +756,16 @@ fn status_words(
     bytes: &[u8],
     defined_status: u16,
     defined_change: u16,
-) -> Result<(u16, u16), HubError> {
+) -> Result<(u16, u16), StatusReplyError> {
     if bytes.len() < STATUS_BYTES {
-        return Err(HubError::StatusTruncated);
+        return Err(StatusReplyError::Truncated {
+            received_bytes: bytes.len(),
+        });
     }
     let status = u16::from_le_bytes([bytes[0], bytes[1]]);
     let change = u16::from_le_bytes([bytes[2], bytes[3]]);
     if status & !defined_status != 0 || change & !defined_change != 0 {
-        return Err(HubError::ReservedStatusBits { status, change });
+        return Err(StatusReplyError::ReservedBits { status, change });
     }
     Ok((status, change))
 }
@@ -782,8 +840,8 @@ impl PortStatus {
     ///
     /// # Errors
     ///
-    /// [`HubError::StatusTruncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
-    /// [`HubError::ReservedStatusBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
+    /// [`StatusReplyError::ReservedBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
     /// `wPortChange` sets a bit above 4.
     ///
     /// # Examples
@@ -791,16 +849,16 @@ impl PortStatus {
     /// QEMU's `usb-hub` just after a keyboard was plugged into a powered port:
     ///
     /// ```
-    /// use universal_serial_bus_host::hub::{HubError, PortChange, PortStatus};
+    /// use universal_serial_bus_host::hub::{PortChange, PortStatus, StatusReplyError};
     ///
-    /// # fn main() -> Result<(), HubError> {
+    /// # fn main() -> Result<(), StatusReplyError> {
     /// let port = PortStatus::parse(&[0x01, 0x01, 0x01, 0x00])?;
     /// assert!(port.is_connected() && port.is_powered() && !port.is_enabled());
     /// assert!(port.has_changed(PortChange::Connection));
     /// # Ok(())
     /// # }
     /// ```
-    pub fn parse(bytes: &[u8]) -> Result<PortStatus, HubError> {
+    pub fn parse(bytes: &[u8]) -> Result<PortStatus, StatusReplyError> {
         let (status, change) = status_words(bytes, PORT_STATUS_DEFINED, PORT_CHANGE_DEFINED)?;
         Ok(PortStatus { status, change })
     }
@@ -1019,21 +1077,21 @@ impl HubStatus {
     ///
     /// # Errors
     ///
-    /// [`HubError::StatusTruncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
-    /// [`HubError::ReservedStatusBits`] when either word sets a bit above 1.
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
+    /// [`StatusReplyError::ReservedBits`] when either word sets a bit above 1.
     ///
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus_host::hub::{HubError, HubStatus};
+    /// use universal_serial_bus_host::hub::{HubStatus, StatusReplyError};
     ///
-    /// # fn main() -> Result<(), HubError> {
+    /// # fn main() -> Result<(), StatusReplyError> {
     /// let hub = HubStatus::parse(&[0, 0, 0, 0])?; // QEMU's `usb-hub`, all quiet
     /// assert!(!hub.is_local_power_lost() && !hub.is_over_current());
     /// # Ok(())
     /// # }
     /// ```
-    pub fn parse(bytes: &[u8]) -> Result<HubStatus, HubError> {
+    pub fn parse(bytes: &[u8]) -> Result<HubStatus, StatusReplyError> {
         let (status, change) = status_words(bytes, HUB_STATUS_DEFINED, HUB_STATUS_DEFINED)?;
         Ok(HubStatus { status, change })
     }
@@ -1409,7 +1467,7 @@ pub enum PortProgress {
 #[non_exhaustive]
 pub enum PortConnectionError {
     /// A `GET_STATUS` reply was refused.
-    Status(HubError),
+    Status(StatusReplyError),
     /// The port has no power. Power it with [`power_on_every_port`] first.
     NotPowered,
     /// The connection did not hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`] within
@@ -1424,14 +1482,15 @@ pub enum PortConnectionError {
     NotEnabled,
 }
 
-impl From<HubError> for PortConnectionError {
+impl From<StatusReplyError> for PortConnectionError {
     /// The refused status reply, as [`PortConnectionError::Status`].
-    fn from(refusal: HubError) -> PortConnectionError {
+    fn from(refusal: StatusReplyError) -> PortConnectionError {
         PortConnectionError::Status(refusal)
     }
 }
 
-/// One line in lower case with no closing period. A refused reply prints as its [`HubError`] does.
+/// One line in lower case with no closing period. A refused reply prints as its
+/// [`StatusReplyError`] does.
 impl core::fmt::Display for PortConnectionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
