@@ -16,6 +16,8 @@ use crate::request::Direction;
 pub const DEVICE: u8 = 1;
 /// `bDescriptorType` of a configuration descriptor.
 pub const CONFIGURATION: u8 = 2;
+/// `bDescriptorType` of a string descriptor.
+pub const STRING: u8 = 3;
 /// `bDescriptorType` of an interface descriptor.
 pub const INTERFACE: u8 = 4;
 /// `bDescriptorType` of an endpoint descriptor.
@@ -40,10 +42,11 @@ pub const ENDPOINT_DESCRIPTOR_BYTES: usize = 7;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DescriptorError {
-    /// Fewer bytes than the descriptor's fixed header needs.
+    /// Fewer bytes than the descriptor's fixed header needs, or, for a string descriptor, fewer
+    /// than its own `bLength`.
     Truncated,
-    /// The bytes are not the descriptor they were asked for: the wrong type, or a length field
-    /// shorter than that type's fixed layout.
+    /// The bytes are not the descriptor they were asked for: the wrong type, a length field
+    /// shorter than that type's fixed layout, or, for a string descriptor, an odd length.
     NotThatDescriptor,
     /// A descriptor inside a configuration has a length of zero or one, runs past
     /// `wTotalLength`, is an interface or endpoint descriptor too short for its layout, or is a
@@ -99,41 +102,53 @@ impl core::error::Error for DescriptorError {}
 
 /// **The device descriptor**, the fields a driver uses from it. Only [`DeviceDescriptor::parse`]
 /// builds one, and a later release may add a field, so a pattern on it ends in `..`.
+///
+/// Each field names its offset in USB 2.0 Table 9-8, which USB 3.2 section 9.6.1 keeps. Bytes 0 and
+/// 1, `bLength` and `bDescriptorType`, are checked by the parser and not kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeviceDescriptor {
-    /// `bcdUSB`: the USB revision the device claims, in binary-coded decimal (0x0200 for 2.0).
+    /// `bcdUSB`, bytes 2 and 3: the USB revision the device claims, in binary-coded decimal
+    /// (0x0200 for 2.0).
     #[doc(alias = "bcdUSB")]
     pub usb_release_binary_coded_decimal: u16,
-    /// `bDeviceClass`. Zero means "each interface says for itself", which is what keyboards send.
+    /// `bDeviceClass`, byte 4. Zero means "each interface says for itself", which is what
+    /// keyboards send.
     pub class: u8,
-    /// `bDeviceSubClass`, read with [`DeviceDescriptor::class`]: class 0xef with subclass 2 and
-    /// protocol 1 says the configuration groups its interfaces with interface associations.
+    /// `bDeviceSubClass`, byte 5, read with [`DeviceDescriptor::class`]: class 0xef with
+    /// subclass 2 and protocol 1 says the configuration groups its interfaces with interface
+    /// associations.
     pub subclass: u8,
-    /// `bDeviceProtocol`, read with [`DeviceDescriptor::class`] and [`DeviceDescriptor::subclass`].
+    /// `bDeviceProtocol`, byte 6, read with [`DeviceDescriptor::class`] and
+    /// [`DeviceDescriptor::subclass`].
     pub protocol: u8,
-    /// (`control_packet_size_code`, `bMaxPacketSize0` in USB 2.0 Table 9-8): the control endpoint's
-    /// packet size in bytes below `SuperSpeed`, and the exponent of it at `SuperSpeed` and above, so
-    /// a code to interpret and carrying no unit. [`control_maximum_packet_bytes`] interprets it.
+    /// (`control_packet_size_code`, `bMaxPacketSize0` at byte 7 of USB 2.0 Table 9-8): the control
+    /// endpoint's packet size in bytes below `SuperSpeed`, and the exponent of it at `SuperSpeed`
+    /// and above, so a code to interpret and carrying no unit. [`control_maximum_packet_bytes`]
+    /// interprets it.
     #[doc(alias = "bMaxPacketSize0")]
     pub control_packet_size_code: u8,
-    /// `idVendor`.
+    /// `idVendor`, bytes 8 and 9: the vendor identifier the USB Implementers Forum assigns.
     pub vendor: u16,
-    /// `idProduct`.
+    /// `idProduct`, bytes 10 and 11: the product identifier the vendor assigns.
     pub product: u16,
-    /// `bcdDevice`: the device's release number, in binary-coded decimal, as the vendor chose it.
+    /// `bcdDevice`, bytes 12 and 13: the device's release number, in binary-coded decimal, as the
+    /// vendor chose it.
     #[doc(alias = "bcdDevice")]
     pub device_release_binary_coded_decimal: u16,
-    /// `iManufacturer`: the index of the string descriptor naming the manufacturer, zero for none.
+    /// `iManufacturer`, byte 14: the index of the string descriptor naming the manufacturer, zero
+    /// for none.
     #[doc(alias = "iManufacturer")]
     pub manufacturer_string_index: u8,
-    /// `iProduct`: the index of the string descriptor naming the product, zero for none.
+    /// `iProduct`, byte 15: the index of the string descriptor naming the product, zero for none.
     #[doc(alias = "iProduct")]
     pub product_string_index: u8,
-    /// `iSerialNumber`: the index of the string descriptor with the serial number, zero for none.
+    /// `iSerialNumber`, byte 16: the index of the string descriptor with the serial number, zero
+    /// for none.
     #[doc(alias = "iSerialNumber")]
     pub serial_number_string_index: u8,
-    /// `bNumConfigurations`.
+    /// `bNumConfigurations`, byte 17: how many configurations the device offers. Configuration
+    /// index 0 is the first.
     pub configurations: u8,
 }
 
@@ -282,6 +297,111 @@ pub fn control_maximum_packet_bytes(control_packet_size_code: u8, speed: Speed) 
         }
         (Speed::Super, 9) => Some(512),
         _ => None,
+    }
+}
+
+/// **A string descriptor** (USB 2.0 section 9.6.7, Table 9-15 and Table 9-16): `bLength`,
+/// `bDescriptorType` 3, then `bLength - 2` bytes of 16-bit little-endian code units. String
+/// descriptor 0 holds the language identifiers the device offers (Table 9-15), and every other
+/// index holds one string in UTF-16 (Table 9-16) in the language its request named. Only
+/// [`StringDescriptor::parse`] builds one, so its bytes always hold an even number of code units
+/// and nothing past `bLength`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StringDescriptor<'a> {
+    /// The descriptor's code units, `bLength - 2` bytes, after its length and type.
+    code_unit_bytes: &'a [u8],
+}
+
+impl<'a> StringDescriptor<'a> {
+    /// Parse a string descriptor, all `bLength` bytes of it. A buffer longer than `bLength` is
+    /// accepted and its tail ignored, since a host reads a string with a `wLength` of 255 before
+    /// it knows how long the string is.
+    ///
+    /// # Errors
+    ///
+    /// [`DescriptorError::Truncated`] when `bytes` holds fewer than two bytes or fewer than its own
+    /// `bLength`, and [`DescriptorError::NotThatDescriptor`] when `bDescriptorType` is not
+    /// [`STRING`] or `bLength` is below two or odd.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::DescriptorError;
+    /// use universal_serial_bus_host::descriptor::StringDescriptor;
+    ///
+    /// fn main() -> Result<(), DescriptorError> {
+    ///     let languages = StringDescriptor::parse(&[4, 3, 0x09, 0x04])?;
+    ///     assert_eq!(languages.code_units().collect::<Vec<u16>>(), [0x0409]); // English (United States)
+    ///     let product = StringDescriptor::parse(&[8, 3, b'k', 0, b'e', 0, b'y', 0])?;
+    ///     assert_eq!(product.chars().collect::<Result<String, _>>().ok().as_deref(), Some("key"));
+    ///     assert_eq!(StringDescriptor::parse(&[8, 3, b'k', 0]), Err(DescriptorError::Truncated));
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn parse(bytes: &'a [u8]) -> Result<StringDescriptor<'a>, DescriptorError> {
+        if bytes.len() < 2 {
+            return Err(DescriptorError::Truncated);
+        }
+        let length = usize::from(bytes[0]);
+        if length < 2 || length % 2 != 0 || bytes[1] != STRING {
+            return Err(DescriptorError::NotThatDescriptor);
+        }
+        if bytes.len() < length {
+            return Err(DescriptorError::Truncated);
+        }
+        Ok(StringDescriptor {
+            code_unit_bytes: &bytes[2..length],
+        })
+    }
+
+    /// The code units, in order: language identifiers in string descriptor 0, UTF-16 code units
+    /// in any other.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::descriptor::StringDescriptor;
+    ///
+    /// # fn main() -> Result<(), universal_serial_bus_host::DescriptorError> {
+    /// let languages = StringDescriptor::parse(&[6, 3, 0x09, 0x04, 0x07, 0x04])?;
+    /// assert!(languages.code_units().eq([0x0409, 0x0407])); // English (United States), German
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn code_units(&self) -> impl Iterator<Item = u16> + use<'a> {
+        self.code_unit_bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+    }
+
+    /// The string, decoded from UTF-16 as [`core::char::decode_utf16`] decodes it: an unpaired
+    /// surrogate is an error item, and the caller chooses whether to replace it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::descriptor::StringDescriptor;
+    ///
+    /// # fn main() -> Result<(), universal_serial_bus_host::DescriptorError> {
+    /// let product = StringDescriptor::parse(&[6, 3, b'O', 0, b'K', 0])?;
+    /// let text: String = product.chars().map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+    /// assert_eq!(text, "OK");
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn chars(
+        &self,
+    ) -> impl Iterator<Item = Result<char, core::char::DecodeUtf16Error>> + use<'a> {
+        core::char::decode_utf16(self.code_units())
+    }
+
+    /// The first code unit, without walking the rest: the first language string descriptor 0
+    /// lists, or `None` for a descriptor with no code units.
+    pub(crate) fn first_code_unit(&self) -> Option<u16> {
+        match self.code_unit_bytes {
+            [low, high, ..] => Some(u16::from_le_bytes([*low, *high])),
+            _ => None,
+        }
     }
 }
 
@@ -1096,6 +1216,34 @@ mod tests {
             control_packet_size_code(&short[..8]),
             Err(DescriptorError::NotThatDescriptor)
         );
+    }
+
+    /// A string descriptor reads its code units up to its own length, and refuses a short buffer,
+    /// an odd or too small length and another type.
+    #[test]
+    fn a_string_descriptor_reads_its_code_units_and_refuses_the_rest() {
+        let product = StringDescriptor::parse(&[6, 3, b'O', 0, 0x3d, 0xd8, 0xff, 0xff]).unwrap();
+        assert_eq!(product.code_units().collect::<Vec<u16>>(), [0x004f, 0xd83d]);
+        assert_eq!(product.first_code_unit(), Some(0x004f));
+        let decoded: Vec<_> = product.chars().map(|c| c.ok()).collect();
+        assert_eq!(decoded, [Some('O'), None]);
+        let empty = StringDescriptor::parse(&[2, 3]).unwrap();
+        assert_eq!(empty.code_units().count(), 0);
+        assert_eq!(empty.first_code_unit(), None);
+        assert_eq!(
+            StringDescriptor::parse(&[2]),
+            Err(DescriptorError::Truncated)
+        );
+        assert_eq!(
+            StringDescriptor::parse(&[4, 3, 9]),
+            Err(DescriptorError::Truncated)
+        );
+        for refused in [[5, 3, 9, 4, 0], [0, 3, 9, 4, 0], [4, 2, 9, 4, 0]] {
+            assert_eq!(
+                StringDescriptor::parse(&refused),
+                Err(DescriptorError::NotThatDescriptor)
+            );
+        }
     }
 
     /// The typed walk reads QEMU's keyboard as an interface, a class descriptor it does not

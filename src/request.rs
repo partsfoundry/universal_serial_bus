@@ -12,6 +12,10 @@ const CLASS: u8 = 0x20;
 /// `bmRequestType` bits 4:0 = 1: addressed to an interface.
 const TO_INTERFACE: u8 = 0x01;
 
+/// The request that gives a device its address on the bus, which the specification names
+/// `SET_ADDRESS` (USB 2.0 Table 9-4).
+#[doc(alias = "SET_ADDRESS")]
+pub const SET_BUS_ADDRESS: u8 = 5;
 /// `GET_DESCRIPTOR` (USB 2.0 Table 9-4).
 pub const GET_DESCRIPTOR: u8 = 6;
 /// `SET_CONFIGURATION` (USB 2.0 Table 9-4).
@@ -238,6 +242,53 @@ impl SetupPacket {
         }
     }
 
+    /// `GET_DESCRIPTOR` of the string descriptor number `index` in `language`, at most `length`
+    /// bytes (USB 2.0 section 9.4.3). A string request is the one `GET_DESCRIPTOR` that carries a
+    /// `wIndex`: the language identifier, which index 0's descriptor lists and which is zero for
+    /// that list itself.
+    ///
+    /// # Examples
+    ///
+    /// The product string in English (United States), language 0x0409:
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// let packet = SetupPacket::get_string_descriptor(2, 0x0409, 255);
+    /// assert_eq!(packet.to_le_bytes(), [0x80, 6, 2, 3, 0x09, 0x04, 255, 0]);
+    /// ```
+    pub const fn get_string_descriptor(index: u8, language: u16, length: u16) -> SetupPacket {
+        SetupPacket {
+            index: language,
+            ..SetupPacket::get_descriptor(crate::descriptor::STRING, index, length)
+        }
+    }
+
+    /// `SET_ADDRESS` to `bus_address` (USB 2.0 section 9.4.6), sent to the default address 0 while
+    /// the device still answers there. It has no data stage. The device takes the new address only
+    /// after the status stage completes, so the next request goes to `bus_address`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// assert_eq!(SetupPacket::set_bus_address(5).to_le_bytes(), [0, 5, 5, 0, 0, 0, 0, 0]);
+    /// ```
+    pub const fn set_bus_address(bus_address: u8) -> SetupPacket {
+        SetupPacket {
+            request_type: RequestType::new(
+                Direction::HostToDevice,
+                RequestKind::Standard,
+                Recipient::Device,
+            ),
+            request: SET_BUS_ADDRESS,
+            value: bus_address as u16,
+            index: 0,
+            length: 0,
+        }
+    }
+
     /// `SET_CONFIGURATION` to the configuration whose `bConfigurationValue` is `value`.
     ///
     /// # Examples
@@ -380,6 +431,18 @@ mod tests {
             [0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x08, 0x00]
         );
         assert!(p.is_device_to_host());
+    }
+
+    /// `SET_ADDRESS` carries the address in `wValue` and has no data stage; a string request
+    /// carries its language in `wIndex`.
+    #[test]
+    fn set_bus_address_and_the_string_request_carry_their_values() {
+        let packet = SetupPacket::set_bus_address(0x7f);
+        assert_eq!(packet.to_le_bytes(), [0x00, 0x05, 0x7f, 0, 0, 0, 0, 0]);
+        assert!(!packet.is_device_to_host());
+        let string = SetupPacket::get_string_descriptor(3, 0x0407, 255);
+        assert_eq!(string.to_le_bytes(), [0x80, 0x06, 3, 3, 0x07, 0x04, 255, 0]);
+        assert!(string.is_device_to_host());
     }
 
     #[test]

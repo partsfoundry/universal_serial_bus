@@ -10,11 +10,11 @@
 //! read once and acknowledged once.
 //!
 //! A device found behind a port is enumerated the way any device is: after the port is reset and
-//! enabled, the device answers at address 0, and the host reads its descriptors with the chapter 9
-//! requests of [`crate::request`]. This module holds only what chapter 11 adds, including the
-//! timing between those steps: [`power_on_every_port`] powers the ports, and [`PortConnection`]
-//! takes one port from a connection through the debounce, the reset and the reset recovery to a
-//! device at address 0, naming each request and each wait for the host to carry out.
+//! enabled, the device answers at address 0, and the host follows the plan of
+//! [`crate::enumeration`] at the speed [`PortStatus::speed`] names. This module holds only what
+//! chapter 11 adds, including the timing that brings a port to that point: [`power_on_every_port`]
+//! powers the ports, and [`PortConnection`] takes one port from a connection through the debounce,
+//! the reset and the reset recovery, naming each request and each wait for the host to carry out.
 //!
 //! Every byte this module parses came from a hub a stranger plugged in, so each parser checks the
 //! length before it reads and refuses with a [`HubError`] that names what was wrong. Bits the
