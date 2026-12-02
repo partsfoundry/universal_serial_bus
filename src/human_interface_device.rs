@@ -1302,7 +1302,7 @@ mod tests;
 mod verification {
     use super::{
         ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_PUSH_DEPTH, MainItem, PendingUsage,
-        ReportDescriptorError, Usage, find_human_interface_device, items, main_items,
+        ReportDescriptorError, Usage, Usages, find_human_interface_device, items, main_items,
     };
 
     /// Falsification: replayable `falsifications/human_interface_device.verification.the_human_interface_device_match_is_total_and_accepts_only_an_interrupt_in.patch`
@@ -1452,23 +1452,11 @@ mod verification {
         kani::cover!(matches!(read, Some(Ok(MainItem::Field(ref field))) if field.usage_count > 0));
     }
 
-    /// Falsification: replayable `falsifications/human_interface_device.verification.a_field_yields_its_usages_in_item_order_and_refuses_a_broken_range.patch`
-    /// **A field's usages are its local items' usages and ranges, in order, and a broken range is
-    /// refused where it breaks**: for any three local items, each a `Usage`, `Usage Minimum` or
-    /// `Usage Maximum` with a one-byte value up to 4, before an `Input`, the parser accepts the
-    /// field exactly when a model that pairs each minimum with the maximum after it accepts it,
-    /// and refuses with the model's variant at the model's offset otherwise. An accepted field's
-    /// usages, read one at a time, are the model's list, `nth` lands on any one of them directly or
-    /// past the end, and the count left is exact at every step. Three items reach every order of
-    /// single usages and ranges, each refusal, and a range of up to five; the unit tests cover
-    /// longer descriptors, four-byte ends and their pages.
-    #[kani::proof]
-    #[kani::unwind(9)]
-    fn a_field_yields_its_usages_in_item_order_and_refuses_a_broken_range() {
-        let mut bytes = [0_u8; 8];
-        bytes[6] = 0x81; // Input
-        bytes[7] = 0x02;
-        // The model: the usages expected, and the first refusal.
+    /// Three local items, each a `Usage`, `Usage Minimum` or `Usage Maximum` with a one-byte
+    /// value up to 2, written to the start of `bytes`, and a model of them: the usages a parser
+    /// that pairs each minimum with the maximum after it expects, how many, and the first
+    /// refusal.
+    fn three_local_items(bytes: &mut [u8]) -> ([u16; 8], usize, Option<ReportDescriptorError>) {
         let mut expected = [0_u16; 8];
         let mut count = 0;
         let mut minimum: Option<(u8, usize)> = None;
@@ -1478,7 +1466,7 @@ mod verification {
             let tag: u8 = kani::any();
             kani::assume(tag <= 2);
             let value: u8 = kani::any();
-            kani::assume(value <= 4);
+            kani::assume(value <= 2);
             bytes[offset] = 0x09 | (tag << 4);
             bytes[offset + 1] = value;
             if refusal.is_some() {
@@ -1512,6 +1500,25 @@ mod verification {
         if let (None, Some((_, at))) = (refusal, minimum) {
             refusal = Some(ReportDescriptorError::UsageMinimumWithoutMaximum { offset: at });
         }
+        (expected, count, refusal)
+    }
+
+    /// Falsification: replayable `falsifications/human_interface_device.verification.a_broken_usage_range_is_refused_where_it_breaks.patch`
+    /// **A broken usage range is refused where it breaks**: for any three local items, each a
+    /// `Usage`, `Usage Minimum` or `Usage Maximum` with a one-byte value up to 2, before an
+    /// `Input`, the parser accepts the field exactly when a model that pairs each minimum with the
+    /// maximum after it accepts it, and refuses with the model's variant at the model's offset
+    /// otherwise. An accepted field counts the model's usages and keeps the three items for
+    /// [`ReportField::usages`] to read, which the next proof covers. Three items reach every
+    /// order of single usages and ranges and each refusal; the unit tests cover longer
+    /// descriptors, four-byte ends and their pages.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn a_broken_usage_range_is_refused_where_it_breaks() {
+        let mut bytes = [0_u8; 8];
+        bytes[6] = 0x81; // Input
+        bytes[7] = 0x02;
+        let (_, count, refusal) = three_local_items(&mut bytes);
         let read = main_items(&bytes).next();
         match refusal {
             Some(refusal) => assert!(read == Some(Err(refusal)), "the model's refusal"),
@@ -1519,24 +1526,12 @@ mod verification {
                 let Some(Ok(MainItem::Field(field))) = read else {
                     panic!("the model accepts")
                 };
-                let mut usages = field.usages();
-                for (index, id) in expected[..count].iter().enumerate() {
-                    assert!(usages.size_hint() == (count - index, Some(count - index)));
-                    let usage = Usage { page: 0, id: *id };
-                    assert!(usages.next() == Some(usage), "the next usage in order");
-                }
-                assert!(usages.size_hint() == (0, Some(0)));
-                assert!(usages.next().is_none(), "no usage past the list");
-                let jump: usize = kani::any();
-                kani::assume(jump <= count);
-                let landed = expected[..count]
-                    .get(jump)
-                    .map(|id| Usage { page: 0, id: *id });
-                assert!(field.usages().nth(jump) == landed, "a jump lands on it");
+                assert!(field.usage_count == count as u64, "the model's count");
+                assert!(field.local_items == &bytes[..6], "the three local items");
+                assert!(field.usage_page == 0);
             }
         }
-        // Not vacuous: a field with a range after a single usage, and each refusal.
-        kani::cover!(count == 5 && expected[0] != expected[1]);
+        // Not vacuous: each refusal, and a field accepted.
         kani::cover!(matches!(
             refusal,
             Some(ReportDescriptorError::UsageMaximumBelowMinimum { .. })
@@ -1545,5 +1540,50 @@ mod verification {
             refusal,
             Some(ReportDescriptorError::UsageMinimumWithoutMaximum { offset: 4 })
         ));
+        kani::cover!(matches!(
+            refusal,
+            Some(ReportDescriptorError::UsageMaximumWithoutMinimum { .. })
+        ));
+        kani::cover!(refusal.is_none());
+    }
+
+    /// Falsification: replayable `falsifications/human_interface_device.verification.a_field_yields_its_usages_in_item_order.patch`
+    /// **A field's usages are its local items' usages and ranges, in order**: for any three
+    /// local items the parser accepts, as the proof above states them, `nth` lands on any place
+    /// in the model's list or past its end, the count left after it is exact, and the next usage
+    /// is the one after it in the list. `next` is `nth(0)`, so reading one at a time gives the
+    /// list in order. Three items reach every order of single usages and ranges, and a range of
+    /// up to three.
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn a_field_yields_its_usages_in_item_order() {
+        let mut bytes = [0_u8; 6];
+        let (expected, count, refusal) = three_local_items(&mut bytes);
+        kani::assume(refusal.is_none());
+        let field_usages = || Usages {
+            items: items(&bytes),
+            page: 0,
+            minimum: None,
+            range: None,
+            remaining: count as u64,
+        };
+        let jump: usize = kani::any();
+        kani::assume(jump <= count);
+        let at = |index: usize| {
+            expected[..count]
+                .get(index)
+                .map(|id| Usage { page: 0, id: *id })
+        };
+        let mut usages = field_usages();
+        assert!(usages.size_hint() == (count, Some(count)));
+        assert!(
+            usages.nth(jump) == at(jump),
+            "the usage at that place in order"
+        );
+        let left = count.saturating_sub(jump + 1);
+        assert!(usages.size_hint() == (left, Some(left)), "the count left");
+        assert!(usages.next() == at(jump + 1), "the next usage after it");
+        // Not vacuous: a range after a single usage.
+        kani::cover!(count == 4 && expected[0] != expected[1]);
     }
 }

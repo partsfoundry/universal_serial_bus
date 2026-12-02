@@ -59,7 +59,7 @@ Three are about mass storage, in `src/mass_storage.rs`:
   status signature and the command's tag, whose residue is within the transfer unless the status
   is a phase error.
 
-Four are about any human interface device, in `src/human_interface_device.rs`:
+Five are about any human interface device, in `src/human_interface_device.rs`:
 
 - `the_human_interface_device_match_is_total_and_accepts_only_an_interrupt_in`: for every
   34-byte configuration laid out as a configuration, an interface, a class descriptor and an
@@ -78,11 +78,13 @@ Four are about any human interface device, in `src/human_interface_device.rs`:
   accepts no main item while a range is open. The parser starts with none open, so by induction it
   never closes a collection it did not open and closes every one it opened in a descriptor it
   accepts.
-- `a_field_yields_its_usages_in_item_order_and_refuses_a_broken_range`: for any three local
-  items, each a `Usage`, `Usage Minimum` or `Usage Maximum` with a value up to 4, before an
-  `Input`, the parser accepts the field exactly when a model that pairs each minimum with the
-  maximum after it does, and otherwise refuses with the model's variant at the model's offset. The
-  accepted field's usages are the model's list in order, `nth` lands on each, and the count left is
+- `a_broken_usage_range_is_refused_where_it_breaks`: for any three local items, each a `Usage`,
+  `Usage Minimum` or `Usage Maximum` with a value up to 2, before an `Input`, the parser accepts
+  the field exactly when a model that pairs each minimum with the maximum after it does, and
+  otherwise refuses with the model's variant at the model's offset. The accepted field counts the
+  model's usages and keeps the three items.
+- `a_field_yields_its_usages_in_item_order`: for any three such items the parser accepts, the
+  usages are the model's list in order, `nth` lands on any one of them, and the count left is
   exact at every step.
 
 Three are about a serial port, in `src/communications_device.rs`:

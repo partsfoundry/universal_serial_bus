@@ -1,4 +1,4 @@
-Falsifies `universal_serial_bus_host::human_interface_device::verification::a_field_yields_its_usages_in_item_order_and_refuses_a_broken_range`.
+Falsifies `universal_serial_bus_host::human_interface_device::verification::a_broken_usage_range_is_refused_where_it_breaks`.
 
 The defect: the parser no longer compares a `Usage Maximum` with its `Usage Minimum`, and accepts a
 range whose maximum is below its minimum, counting it as most of the page.
