@@ -1,6 +1,6 @@
 # The class modules' proofs
 
-The README lists the proofs about chapter 9. These are the other eighteen, about the class
+The README lists the proofs about chapter 9. These are the other nineteen, about the class
 modules. Each holds for every input up to the bound it names. The boot keyboard's and the hub's
 are in `src/verification.rs`, and each later module's in a `verification` module at the end of its
 own file.
@@ -45,15 +45,18 @@ Two are about the boot mouse, in `src/boot_mouse.rs`:
   eight bytes, `MouseReport::parse` never panics, accepts exactly the buffers of three bytes or
   more, and reads the buttons, X and Y from bytes 0, 1 and 2.
 
-Three are about mass storage, in `src/mass_storage.rs`:
+Four are about mass storage, in `src/mass_storage.rs`:
 
 - `the_mass_storage_match_is_total_and_accepts_only_two_bulk_endpoints`: for every configuration
   of up to 32 bytes, `find_mass_storage` never panics, and what it accepts is one bulk `IN` and
   one bulk `OUT` endpoint, each numbered above zero with packets of at least a byte.
 - `the_command_block_wrapper_is_built_exactly_as_section_five_one_lays_it_out`: for every tag,
   transfer length, direction and logical unit, and every command block of up to 17 bytes,
-  `CommandBlockWrapper::new` never panics. It accepts exactly the blocks of 1 to 16 bytes for
-  logical units up to 15, and `to_le_bytes` puts every field where the transport puts it.
+  `CommandBlockWrapper::new` never panics. It accepts exactly the blocks of 1 to 16 bytes, names
+  the length it refuses, and `to_le_bytes` puts every field where the transport puts it.
+- `the_maximum_logical_unit_reader_is_total_and_accepts_only_one_byte_up_to_fifteen`: for every
+  reply of up to two bytes, `maximum_logical_unit` never panics. It accepts exactly one byte of at
+  most 15 and answers that byte, and a refusal names the length or the byte.
 - `the_status_check_is_total_and_accepts_only_valid_meaningful_answers`: for every command and
   every answer of up to 14 bytes, `check_status` never panics. It accepts only 13 bytes with the
   status signature and the command's tag, whose residue is within the transfer unless the status

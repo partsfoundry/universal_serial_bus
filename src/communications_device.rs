@@ -528,27 +528,62 @@ pub const fn get_line_coding(interface: u8) -> SetupPacket {
     )
 }
 
+/// **The two lines the host drives**, which `SET_CONTROL_LINE_STATE` sets (PSTN 1.2 section 6.3,
+/// `wValue`). Each field is `true` to raise its line. PSTN 1.2 defines these two bits and reserves
+/// the rest of the word. [`ControlLines::default`] lowers both.
+///
+/// # Examples
+///
+/// ```
+/// use universal_serial_bus_host::communications_device::ControlLines;
+///
+/// let open = ControlLines { data_terminal_ready: true, request_to_send: true };
+/// assert_eq!(open.to_bits(), 3);
+/// assert_eq!(ControlLines::default().to_bits(), 0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ControlLines {
+    /// The data terminal ready (DTR) line, bit 0, which tells the device a terminal is present.
+    #[doc(alias = "DTR")]
+    pub data_terminal_ready: bool,
+    /// The request to send (RTS) line, bit 1, which activates the carrier.
+    #[doc(alias = "RTS")]
+    pub request_to_send: bool,
+}
+
+impl ControlLines {
+    /// The `wValue` of `SET_CONTROL_LINE_STATE`: data terminal ready in bit 0, request to send
+    /// in bit 1, and the reserved bits zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::communications_device::ControlLines;
+    ///
+    /// let carrier = ControlLines { data_terminal_ready: false, request_to_send: true };
+    /// assert_eq!(carrier.to_bits(), 2);
+    /// ```
+    pub const fn to_bits(self) -> u16 {
+        (self.data_terminal_ready as u16) | ((self.request_to_send as u16) << 1)
+    }
+}
+
 /// **`SET_CONTROL_LINE_STATE`, on the communications interface `interface`** (PSTN 1.2 section
-/// 6.3): `data_terminal_ready` raises the data terminal ready (DTR) line, bit 0 of `wValue`, which
-/// tells the device a terminal is present, and `request_to_send` raises the request to send (RTS)
-/// line, bit 1, which activates the carrier.
+/// 6.3): raises or lowers the two lines [`ControlLines`] names.
 ///
 /// # Examples
 ///
 /// A terminal opening the port raises both:
 /// ```
-/// use universal_serial_bus_host::communications_device::set_control_line_state;
+/// use universal_serial_bus_host::communications_device::{ControlLines, set_control_line_state};
 ///
-/// assert_eq!(set_control_line_state(0, true, true).to_le_bytes(), [0x21, 0x22, 3, 0, 0, 0, 0, 0]);
+/// let open = ControlLines { data_terminal_ready: true, request_to_send: true };
+/// assert_eq!(set_control_line_state(0, open).to_le_bytes(), [0x21, 0x22, 3, 0, 0, 0, 0, 0]);
 /// ```
 #[doc(alias = "DTR")]
 #[doc(alias = "RTS")]
-pub const fn set_control_line_state(
-    interface: u8,
-    data_terminal_ready: bool,
-    request_to_send: bool,
-) -> SetupPacket {
-    let value = (data_terminal_ready as u16) + ((request_to_send as u16) << 1);
+pub const fn set_control_line_state(interface: u8, lines: ControlLines) -> SetupPacket {
+    let value = lines.to_bits();
     class_request(
         Direction::HostToDevice,
         SET_CONTROL_LINE_STATE,
@@ -1236,18 +1271,27 @@ mod tests {
             get_line_coding(2).to_le_bytes(),
             [0xa1, 0x21, 0, 0, 2, 0, 7, 0]
         );
+        let lines = |data_terminal_ready, request_to_send| ControlLines {
+            data_terminal_ready,
+            request_to_send,
+        };
         assert_eq!(
-            set_control_line_state(0, true, false).to_le_bytes(),
+            set_control_line_state(0, lines(true, false)).to_le_bytes(),
             [0x21, 0x22, 1, 0, 0, 0, 0, 0]
         );
         assert_eq!(
-            set_control_line_state(0, false, true).to_le_bytes(),
+            set_control_line_state(0, lines(false, true)).to_le_bytes(),
             [0x21, 0x22, 2, 0, 0, 0, 0, 0]
         );
         assert_eq!(
-            set_control_line_state(0, false, false).to_le_bytes(),
+            set_control_line_state(0, lines(false, false)).to_le_bytes(),
             [0x21, 0x22, 0, 0, 0, 0, 0, 0]
         );
+        assert_eq!(
+            set_control_line_state(4, lines(true, true)).to_le_bytes(),
+            [0x21, 0x22, 3, 0, 4, 0, 0, 0]
+        );
+        assert_eq!(ControlLines::default(), lines(false, false));
         assert_eq!(
             send_break(1, BREAK_UNTIL_STOPPED).to_le_bytes(),
             [0x21, 0x23, 0xff, 0xff, 1, 0, 0, 0]

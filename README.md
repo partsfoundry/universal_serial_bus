@@ -189,7 +189,7 @@ fn main() -> Result<(), HubError> {
 
 ## What is proven
 
-Twenty-eight [Kani](https://github.com/model-checking/kani) harnesses: fifteen in
+Twenty-nine [Kani](https://github.com/model-checking/kani) harnesses: fifteen in
 `src/verification.rs`, and each later module's in a `verification` module at the end of its own
 file. Each proof holds for every input up to the bound it names. Five are about the descriptors of
 chapter 9:
@@ -269,7 +269,7 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all twenty-eight harnesses. On a Linux `x86_64` host that takes about 20
+crate's directory, runs all twenty-nine harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
