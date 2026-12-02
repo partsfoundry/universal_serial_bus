@@ -1,0 +1,23 @@
+Falsifies `universal_serial_bus_host::verification::the_lights_report_sets_one_bit_for_each_light`.
+
+The defect: Caps Lock and Scroll Lock trade bits, so a host that lights Caps Lock
+lights Scroll Lock.
+
+Expected to fail: the harness's `"one bit for each light"` assertion. Kani 0.68.0
+describes it with its placeholder for a message it cannot format, at the line of that assertion.
+
+diff --git a/src/boot_keyboard.rs b/src/boot_keyboard.rs
+index 0958b2f..65b754e 100644
+--- a/src/boot_keyboard.rs
++++ b/src/boot_keyboard.rs
+@@ -366,8 +366,8 @@ impl Lights {
+     /// ```
+     pub const fn to_le_bytes(self) -> [u8; LIGHTS_BYTES] {
+         [(self.numlock as u8)
+-            | ((self.capslock as u8) << 1)
+-            | ((self.scrolllock as u8) << 2)
++            | ((self.capslock as u8) << 2)
++            | ((self.scrolllock as u8) << 1)
+             | ((self.compose as u8) << 3)
+             | ((self.kana as u8) << 4)]
+     }
