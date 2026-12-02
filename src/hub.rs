@@ -132,9 +132,9 @@ const HUB_STATUS_DEFINED: u16 = 0x0003;
 /// because "the devices behind the hub do not work" is the report a driver would otherwise produce
 /// for all of them. A refused status reply is a [`StatusReplyError`], and a refused status change
 /// bitmap a [`StatusChangeBitmapError`]: each entry point refuses only with what it can return.
-/// OpenBSD's hub driver meets the three in three places too (`sys/dev/usb/uhub.c`): the
-/// descriptor once in `uhub_attach`, the bitmap in `uhub_intr` and each port's status reply in
-/// `uhub_explore` and `uhub_port_connect`.
+/// OpenBSD's hub driver meets the three apart too (`sys/dev/usb/uhub.c`): the descriptor once in
+/// `uhub_attach`, the bitmap in `uhub_intr`, and each port's status reply in `uhub_explore` and
+/// again in `uhub_port_connect`.
 ///
 /// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
 /// arm and a pattern on a variant's fields ends in `..`.
@@ -214,7 +214,7 @@ pub enum StatusReplyError {
     },
 }
 
-/// One line in lower case with no closing period, naming the words the reply carried.
+/// One line in lower case with no closing period, naming the fields a variant carries.
 impl core::fmt::Display for StatusReplyError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
