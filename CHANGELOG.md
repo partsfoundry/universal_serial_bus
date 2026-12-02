@@ -54,6 +54,9 @@ sentence beside it.
 - The package ships only the source, the README, the changelog and the licenses.
 - `DescriptorError` implements `Display` and `core::error::Error`, so a caller can print it or
   return it through `?` into a boxed error.
+- `set_lights` builds the `SET_REPORT` that sets a boot keyboard's lights, and `Lights` is the
+  one-byte report it carries. `SET_REPORT` and `LIGHTS_BYTES` support it. A Kani harness proves the
+  report and the request.
 - The `boot_mouse` class module: `find_boot_mouse` matches a boot mouse's interrupt
   `IN` endpoint on `ConfigurationWalk`, `BootMouseError` wraps a `DescriptorError` for a refused
   configuration, and `MouseReport` reads the buttons and the X and Y moves of a boot report. Its

@@ -1,6 +1,6 @@
 # The class modules' proofs
 
-The README lists the proofs about chapter 9. These are the other twenty-two, about the class
+The README lists the proofs about chapter 9. These are the other twenty-three, about the class
 modules. Each holds for every input up to the bound it names. The boot keyboard's and the hub's
 are in `src/verification.rs`, and each later module's in a `verification` module at the end of its
 own file.
@@ -24,6 +24,13 @@ Two are about the boot report:
   bit order, one event for each modifier whose held state changed. A report holds a modifier when
   byte 0 sets its bit or a key slot carries its usage. Releases follow, then presses, each naming a
   usage other than a modifier held in exactly one of the two reports.
+
+One is about the boot keyboard's lights:
+
+- `the_lights_report_sets_one_bit_for_each_light`: for every combination of the five lights,
+  `Lights::to_le_bytes` sets the bit of each light that is lit and no other. For every interface
+  number, `set_lights` builds the eight bytes Human Interface Device (HID) 1.11 section 7.2.2
+  gives.
 
 Four are about the hub:
 

@@ -1,7 +1,7 @@
 use super::DescriptorError;
 use super::boot_keyboard::{
-    BootKeyboardError, BootReport, CLASS_HUMAN_INTERFACE_DEVICE, KeyAction, PROTOCOL_KEYBOARD,
-    SUBCLASS_BOOT, changes, find_boot_keyboard,
+    BootKeyboardError, BootReport, CLASS_HUMAN_INTERFACE_DEVICE, KeyAction, Lights,
+    PROTOCOL_KEYBOARD, SUBCLASS_BOOT, changes, find_boot_keyboard, set_lights,
 };
 use super::descriptor::{
     CONFIGURATION, ConfigurationHeader, ConfigurationWalk, Descriptors, DeviceDescriptor, ENDPOINT,
@@ -15,7 +15,7 @@ use super::hub::{
     Phase, PortAction, PortChange, PortConnection, PortProgress, PortStatus,
     RESET_POLL_MILLISECONDS, RESET_TIMEOUT_MILLISECONDS, Stage, StatusChange, find_hub,
 };
-use super::request::SET_BUS_ADDRESS;
+use super::request::{SET_BUS_ADDRESS, SetupPacket};
 
 /// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface.patch`
 /// **The typed configuration walk never panics, and pairs each endpoint with the last interface
@@ -415,6 +415,39 @@ fn two_reports_produce_their_events_in_order() {
     }
     assert!(n >= modifier_events, "every flipped modifier has its event");
     assert!(n <= 20);
+}
+
+/// Falsification: replayable `falsifications/verification.the_lights_report_sets_one_bit_for_each_light.patch`
+/// **The lights report sets exactly the bit of each light that is lit and leaves the three constant
+/// bits zero, and the request that carries it is one byte of output report to the interface**, for
+/// every combination of the five lights and every interface number.
+#[kani::proof]
+fn the_lights_report_sets_one_bit_for_each_light() {
+    let lit: [bool; 5] = kani::any();
+    let [number_lock, capitals_lock, scroll_lock, compose, kana] = lit;
+    let lights = Lights {
+        number_lock,
+        capitals_lock,
+        scroll_lock,
+        compose,
+        kana,
+    };
+    let [report] = lights.to_le_bytes();
+    let bit: u8 = kani::any();
+    kani::assume(bit < 8);
+    let want = bit < 5 && lit[bit as usize];
+    assert!((report >> bit) & 1 == want as u8, "one bit for each light");
+
+    let interface: u8 = kani::any();
+    let packet = set_lights(interface).to_le_bytes();
+    assert!(
+        packet == [0x21, 0x09, 0x00, 0x02, interface, 0, 1, 0],
+        "the packet section 7.2.2 lays out"
+    );
+    assert!(
+        SetupPacket::parse(&packet) == Some(set_lights(interface)),
+        "the packet reads back"
+    );
 }
 
 /// Falsification: replayable `falsifications/verification.the_device_descriptor_parser_is_total_and_reads_each_field_from_its_byte.patch`

@@ -5,7 +5,9 @@
 //! protocol 1 (keyboard). This module holds everything that is about that class and not about USB
 //! chapter 9: [`find_boot_keyboard`] matches the interface on the chapter 9
 //! [`ConfigurationWalk`], [`set_boot_protocol`] and [`set_idle_forever`] build the two class
-//! requests a host sends it, and [`BootReport`] and [`changes`] read what it sends back.
+//! requests a host sends it at the start, [`set_lights`] and [`Lights`] build the request that sets
+//! its lights and the report that request carries, and [`BootReport`] and [`changes`] read what it
+//! sends back.
 //!
 //! A boot keyboard does not send key events. It sends its **state**: eight bytes, the modifier
 //! keys as a bitmap in byte 0, a reserved byte, then up to six usage ids for the other keys held
@@ -50,6 +52,8 @@ pub const SUBCLASS_BOOT: u8 = 1;
 /// The boot keyboard protocol (HID 1.11 section 4.3).
 pub const PROTOCOL_KEYBOARD: u8 = 1;
 
+/// The class request `SET_REPORT` (HID 1.11 section 7.2.2).
+pub const SET_REPORT: u8 = 0x09;
 /// The class request `SET_IDLE` (HID 1.11 section 7.2.4).
 pub const SET_IDLE: u8 = 0x0a;
 /// The class request `SET_PROTOCOL` (HID 1.11 section 7.2.6).
@@ -248,7 +252,7 @@ pub fn find_boot_keyboard(configuration: &[u8]) -> Result<BootKeyboard, BootKeyb
     }
 }
 
-/// The `bmRequestType` of both class requests: host to device, class, to an interface.
+/// The `bmRequestType` of every class request here: host to device, class, to an interface.
 const TO_INTERFACE: RequestType = RequestType::new(
     Direction::HostToDevice,
     RequestKind::Class,
@@ -298,6 +302,93 @@ pub const fn set_idle_forever(interface: u8) -> SetupPacket {
         value: 0,
         index: interface as u16,
         length: 0,
+    }
+}
+
+/// The report type of an output report, the high byte of `SET_REPORT`'s `wValue` (HID 1.11 section
+/// 7.2.1, which section 7.2.2 refers to).
+const OUTPUT_REPORT: u16 = 2;
+
+/// How many bytes the boot keyboard's output report holds (HID 1.11 Appendix B.1).
+pub const LIGHTS_BYTES: usize = 1;
+
+/// **Which of a boot keyboard's five lights are lit**: its output report (HID 1.11 Appendix B.1).
+/// Each field is `true` to light one. [`Lights::default`] lights none. A report sets all five at
+/// once, so a caller keeps the state of each and sends the whole.
+///
+/// The crate keeps no lock state: which locks are on is the caller's, and so is what they do to a
+/// key.
+///
+/// # Examples
+///
+/// ```
+/// use universal_serial_bus_host::boot_keyboard::Lights;
+///
+/// let lights = Lights { capitals_lock: true, ..Lights::default() };
+/// assert_eq!(lights.to_le_bytes(), [0x02]);
+/// assert_eq!(Lights::default().to_le_bytes(), [0x00]);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[doc(alias = "LED")]
+pub struct Lights {
+    /// Num Lock, bit 0.
+    pub number_lock: bool,
+    /// Caps Lock, bit 1.
+    pub capitals_lock: bool,
+    /// Scroll Lock, bit 2.
+    pub scroll_lock: bool,
+    /// Compose, bit 3.
+    pub compose: bool,
+    /// Kana, bit 4.
+    pub kana: bool,
+}
+
+impl Lights {
+    /// The data stage of [`set_lights`]: one bit per light, and the three bits Appendix B.1 leaves
+    /// constant, zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::boot_keyboard::Lights;
+    ///
+    /// let lights = Lights { number_lock: true, kana: true, ..Lights::default() };
+    /// assert_eq!(lights.to_le_bytes(), [0x11]);
+    /// ```
+    pub const fn to_le_bytes(self) -> [u8; LIGHTS_BYTES] {
+        [(self.number_lock as u8)
+            | ((self.capitals_lock as u8) << 1)
+            | ((self.scroll_lock as u8) << 2)
+            | ((self.compose as u8) << 3)
+            | ((self.kana as u8) << 4)]
+    }
+}
+
+/// **`SET_REPORT` of the output report on `interface`**, with report id 0 (HID 1.11 section 7.2.2):
+/// its data stage is the one byte of [`Lights::to_le_bytes`]. A keyboard may stall it, or take it
+/// and light nothing, and goes on sending reports either way; whether the host goes on after a
+/// stall is the host's choice. A stall of a request ends at the next one (USB 2.0 section 8.5.3.4).
+///
+/// The request goes over the control pipe. A keyboard that declares an interrupt `OUT` endpoint
+/// takes its output report there instead (HID 1.11 section 4.4), and [`find_boot_keyboard`] reports
+/// no such endpoint.
+///
+/// # Examples
+///
+/// ```
+/// use universal_serial_bus_host::boot_keyboard::set_lights;
+///
+/// assert_eq!(set_lights(0).to_le_bytes(), [0x21, 0x09, 0x00, 0x02, 0, 0, 1, 0]);
+/// ```
+#[doc(alias = "SET_REPORT")]
+#[doc(alias = "LED")]
+pub const fn set_lights(interface: u8) -> SetupPacket {
+    SetupPacket {
+        request_type: TO_INTERFACE,
+        request: SET_REPORT,
+        value: OUTPUT_REPORT << 8,
+        index: interface as u16,
+        length: LIGHTS_BYTES as u16,
     }
 }
 
@@ -820,6 +911,54 @@ mod tests {
             set_idle_forever(0).to_u64().to_le_bytes(),
             [0x21, 0x0a, 0, 0, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn the_lights_request_carries_one_byte_of_output_report() {
+        assert_eq!(set_lights(3).to_le_bytes(), [0x21, 0x09, 0, 2, 3, 0, 1, 0]);
+        assert!(!set_lights(3).is_device_to_host());
+    }
+
+    /// Each light is its own bit, in the order HID 1.11 Appendix B.1's descriptor lists light usages
+    /// 1 to 5. Every field is named with its bit, so two fields swapped fail.
+    #[test]
+    fn each_light_is_its_own_bit() {
+        let off = Lights::default();
+        let cases = [
+            (
+                Lights {
+                    number_lock: true,
+                    ..off
+                },
+                0x01,
+            ),
+            (
+                Lights {
+                    capitals_lock: true,
+                    ..off
+                },
+                0x02,
+            ),
+            (
+                Lights {
+                    scroll_lock: true,
+                    ..off
+                },
+                0x04,
+            ),
+            (
+                Lights {
+                    compose: true,
+                    ..off
+                },
+                0x08,
+            ),
+            (Lights { kana: true, ..off }, 0x10),
+            (off, 0x00),
+        ];
+        for (lights, byte) in cases {
+            assert_eq!(lights.to_le_bytes(), [byte], "{lights:?}");
+        }
     }
 
     #[test]
