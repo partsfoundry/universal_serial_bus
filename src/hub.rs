@@ -1384,9 +1384,10 @@ pub enum PortProgress {
     /// over-current or the hub disabling the port: the change bits are cleared, and the status is
     /// as the hub reported it before they were. The plan does not say whether the device is still
     /// usable, so the host reads the status. A port the hub disabled (`C_PORT_ENABLE` with the
-    /// port no longer enabled, USB 2.0 section 11.24.2.7.2.2) or no longer powers, as after an
-    /// over-current, has lost its device: the host tears it down, and powers the port again before
-    /// it starts a new plan.
+    /// port no longer enabled, USB 2.0 section 11.24.2.7.2.2) has lost its device: the host tears
+    /// it down, and may start a new plan with [`PortConnection::new`]. A port the hub no longer
+    /// powers, as after an over-current, has lost its device too, and the host powers it again
+    /// before it starts a new plan.
     OtherChange(PortStatus),
 }
 
@@ -1399,9 +1400,10 @@ pub enum PortProgress {
 /// After [`PortConnectionError::ResetTimedOut`] the port may be enabled, with a device answering
 /// at address 0, or the hub may still be resetting it. After
 /// [`PortConnectionError::ConnectionUnstable`] the port may be enabled too, when the connection
-/// changed as a reset ended and the debounce that followed never held still. After either, before
-/// the host resets another port, it disables this one with [`clear_port_feature`] and
-/// [`PortFeature::Enable`]. To try the port
+/// changed as a reset ended and the debounce that followed never held still. After
+/// [`PortConnectionError::NotEnabled`] read while `PORT_RESET` still showed the port resetting,
+/// the hub may yet enable it. After any of the three, before the host resets another port, it
+/// disables this one with [`clear_port_feature`] and [`PortFeature::Enable`]. To try the port
 /// again, the host starts a new plan with [`PortConnection::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]

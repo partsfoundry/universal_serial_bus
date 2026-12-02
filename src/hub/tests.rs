@@ -958,8 +958,18 @@ fn a_reset_change_arriving_late_enables_the_port() {
 /// that waited for `PORT_RESET` to fall would time out on an enabled port.
 #[test]
 fn a_reset_change_ends_the_reset_whatever_the_reset_bit_reads() {
-    let (ended, resets, _) = scripted(&[&[[0x13, 0x01, 0x10, 0]]]);
+    let (ended, resets, waited) = scripted(&[&[[0x13, 0x01, 0x10, 0]]]);
     assert_eq!(ended, Ok(PortProgress::Enabled { speed: Speed::Full }));
+    assert_eq!(resets, 1);
+    assert_eq!(
+        waited,
+        u32::from(CONNECTION_DEBOUNCE_MILLISECONDS)
+            + u32::from(RESET_POLL_MILLISECONDS)
+            + u32::from(RESET_RECOVERY_MILLISECONDS)
+    );
+    // The same read with the port not enabled is a failed reset: nothing later could end it.
+    let (ended, resets, _) = scripted(&[&[[0x11, 0x01, 0x10, 0]]]);
+    assert_eq!(ended, Err(PortConnectionError::NotEnabled));
     assert_eq!(resets, 1);
 }
 
@@ -1091,8 +1101,6 @@ fn a_device_unplugged_during_the_reset_leaves_the_port_empty() {
     assert_eq!(hub.change, 0);
 }
 
-/// A change bit that is not a connection change is cleared and reported with the status, and the
-/// port is not reset.
 /// A port the hub disabled reports `C_PORT_ENABLE` with the port no longer enabled; the plan
 /// clears the bit and hands the status back for the host to tear the device down.
 #[test]
@@ -1104,6 +1112,8 @@ fn a_port_the_hub_disabled_is_reported_with_its_status() {
     assert_eq!((hub.change, hub.resets, hub.waited), (0, 0, 0));
 }
 
+/// A change bit that is not a connection change is cleared and reported with the status, and the
+/// port is not reset.
 #[test]
 fn a_change_without_a_connection_change_is_cleared_and_reported() {
     let mut hub = FakePort::new(0x0103, 0x0004 | 0x0008);
