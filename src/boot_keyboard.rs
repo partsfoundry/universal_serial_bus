@@ -915,7 +915,7 @@ mod tests {
         assert!(!set_lights(3).is_device_to_host());
     }
 
-    /// Each light is its own bit, in the order HID 1.11 Appendix B.1's descriptor lists LED usages
+    /// Each light is its own bit, in the order HID 1.11 Appendix B.1's descriptor lists light usages
     /// 1 to 5. Every field is named with its bit, so two fields swapped fail.
     #[test]
     fn each_light_is_its_own_bit() {

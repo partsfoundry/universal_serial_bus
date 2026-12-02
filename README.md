@@ -52,8 +52,8 @@ Each device class is a module of its own. There are six today:
 - `boot_keyboard`, a keyboard that speaks the Human Interface Device (HID) boot protocol. It finds
   the keyboard's interrupt endpoint, the direction `IN`, device to host, on the configuration walk
   (`find_boot_keyboard`), and refuses with its own error, `BootKeyboardError`. It builds the class
-  requests `SET_PROTOCOL` and `SET_IDLE`, and the `SET_REPORT` that sets the keyboard's five lights
-  (`set_lights`, with its one-byte report, `Lights`). It parses the eight-byte boot report and computes the
+  requests `SET_PROTOCOL` and `SET_IDLE`, and `SET_REPORT` for the
+  lights (`set_lights`, `Lights`). It parses the eight-byte boot report and computes the
   difference of two reports as an iterator of press and release events in HID usages. `evdev_code`
   maps a usage to an evdev key code: the `KEY_*` numbers of the evdev input interface, as FreeBSD's
   `sys/dev/evdev/input-event-codes.h` lists them, for a keymap that already reads those.
@@ -247,7 +247,7 @@ in the proof:
   events of any length reaches configured without passing through address.
 
 The other twenty-three are about the class modules. Two each are about the boot keyboard's match,
-the boot report and the boot mouse, one about the keyboard's lights, four each about the hub and mass storage, five about any human
+the boot report and the boot mouse, one the lights, four each about the hub and mass storage, five about any human
 interface device and three about a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
@@ -335,11 +335,9 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   no such endpoint for a later one, and a narrow endpoint for a wider one after it. A keyboard
   offered only at another alternate setting is not found (`BootKeyboardError::NoBootKeyboard`).
   The crate reports no second keyboard.
-- No key repeat: a boot keyboard reports state, not events, and typematic repeat is the caller's
-  job, with the caller's timer.
-- No lock state: the crate reports the lock keys as key presses and keeps no Caps Lock or Num Lock
-  state. The caller keeps it, decides what it does to a key, and sends `set_lights` with a `Lights`
-  when it changes. The crate builds no `GET_REPORT`, so a caller cannot read the lights back.
+- No key repeat: a boot keyboard reports state, not events, and typematic repeat is the host's job.
+- No lock state: the lock keys are key presses, and the caller keeps their state and sends
+  `set_lights`. No `GET_REPORT` reads the lights back.
 
 - Boot mouse only: `find_boot_mouse` finds a mouse by its interface triple (class 3, subclass 1,
   protocol 2) at alternate setting 0, as `find_boot_keyboard` finds a keyboard. A device with no

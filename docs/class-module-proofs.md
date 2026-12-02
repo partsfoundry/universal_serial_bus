@@ -29,7 +29,8 @@ One is about the boot keyboard's lights:
 
 - `the_lights_report_sets_one_bit_for_each_light`: for every combination of the five lights,
   `Lights::to_le_bytes` sets the bit of each light that is lit and no other. For every interface
-  number, `set_lights` builds the eight bytes HID 1.11 section 7.2.2 gives.
+  number, `set_lights` builds the eight bytes Human Interface Device (HID) 1.11 section 7.2.2
+  gives.
 
 Four are about the hub:
 
