@@ -711,8 +711,10 @@ fn status_words(
 }
 
 /// **A change bit of a port** (USB 2.0 Table 11-22): each stays set until the host clears it with
-/// [`clear_port_change`].
+/// [`clear_port_change`]. A later release may add a change, such as `C_PORT_L1` from the Link
+/// Power Management addendum to USB 2.0, so a `match` on it ends in a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PortChange {
     /// `C_PORT_CONNECTION`, bit 0: a device was plugged in or unplugged.
     Connection,
@@ -727,8 +729,8 @@ pub enum PortChange {
 }
 
 impl PortChange {
-    /// Every change, in bit order.
-    pub const ALL: [PortChange; 5] = [
+    /// Every change this release reads, in bit order, for [`PortStatus::changes`].
+    const DEFINED: [PortChange; 5] = [
         PortChange::Connection,
         PortChange::Enable,
         PortChange::Suspend,
@@ -738,12 +740,27 @@ impl PortChange {
 
     /// The change's bit in `wPortChange` (USB 2.0 Table 11-22).
     const fn bit(self) -> u16 {
-        1 << self as u16
+        match self {
+            PortChange::Connection => 0x0001,
+            PortChange::Enable => 0x0002,
+            PortChange::Suspend => 0x0004,
+            PortChange::OverCurrent => 0x0008,
+            PortChange::Reset => 0x0010,
+        }
     }
 
-    /// The feature selector that clears it (USB 2.0 Table 11-17): 16 to 20, in bit order.
+    /// The feature selector that clears it (USB 2.0 Table 11-17), each named rather than counted
+    /// from the bit: the selectors run 16 to 20 for these five, and `C_PORT_L1`, bit 5 of
+    /// `wPortChange` once that change is read, takes selector 23, past the two selectors
+    /// `PORT_TEST` and `PORT_INDICATOR` hold.
     const fn selector(self) -> u16 {
-        16 + self as u16
+        match self {
+            PortChange::Connection => 16,
+            PortChange::Enable => 17,
+            PortChange::Suspend => 18,
+            PortChange::OverCurrent => 19,
+            PortChange::Reset => 20,
+        }
     }
 }
 
@@ -959,7 +976,7 @@ impl PortStatus {
     /// ```
     pub fn changes(&self) -> impl Iterator<Item = PortChange> + use<> {
         let port = *self;
-        PortChange::ALL
+        PortChange::DEFINED
             .into_iter()
             .filter(move |change| port.has_changed(*change))
     }
@@ -1546,7 +1563,7 @@ mod tests {
                 .speed(),
             Some(Speed::Low)
         );
-        for change in PortChange::ALL {
+        for change in PortChange::DEFINED {
             let bits = change.bit().to_le_bytes();
             let status = PortStatus::parse(&[0, 0, bits[0], bits[1]]).unwrap();
             assert_eq!(status.changes().collect::<Vec<_>>(), [change]);
