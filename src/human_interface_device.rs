@@ -1023,7 +1023,8 @@ impl Locals {
         let (low, high) = (minimum.value as u16, maximum.value as u16);
         let below = ReportDescriptorError::UsageMaximumBelowMinimum { offset };
         let span = high.checked_sub(low).ok_or(below)?;
-        self.usage_count += u64::from(span) + 1;
+        // Saturating, so no descriptor, however long, can overflow the count.
+        self.usage_count = self.usage_count.saturating_add(u64::from(span) + 1);
         Ok(())
     }
 
@@ -1167,7 +1168,7 @@ impl<'a> MainItems<'a> {
             USAGE => {
                 locals.no_open_range()?;
                 locals.first.get_or_insert(usage);
-                locals.usage_count += 1;
+                locals.usage_count = locals.usage_count.saturating_add(1);
             }
             USAGE_MINIMUM => {
                 locals.no_open_range()?;
@@ -1457,10 +1458,10 @@ mod verification {
     /// `Usage Maximum` with a one-byte value up to 4, before an `Input`, the parser accepts the
     /// field exactly when a model that pairs each minimum with the maximum after it accepts it,
     /// and refuses with the model's variant at the model's offset otherwise. An accepted field's
-    /// usages, read one at a time, are the model's list, `nth` lands on each of them directly, and
-    /// the count left is exact at every step. Three items reach every order of single usages and
-    /// ranges, each refusal, and a range of up to five; the unit tests cover longer descriptors,
-    /// four-byte ends and their pages.
+    /// usages, read one at a time, are the model's list, `nth` lands on any one of them directly or
+    /// past the end, and the count left is exact at every step. Three items reach every order of
+    /// single usages and ranges, each refusal, and a range of up to five; the unit tests cover
+    /// longer descriptors, four-byte ends and their pages.
     #[kani::proof]
     #[kani::unwind(9)]
     fn a_field_yields_its_usages_in_item_order_and_refuses_a_broken_range() {
@@ -1523,13 +1524,15 @@ mod verification {
                     assert!(usages.size_hint() == (count - index, Some(count - index)));
                     let usage = Usage { page: 0, id: *id };
                     assert!(usages.next() == Some(usage), "the next usage in order");
-                    assert!(
-                        field.usages().nth(index) == Some(usage),
-                        "a jump lands on it"
-                    );
                 }
                 assert!(usages.size_hint() == (0, Some(0)));
                 assert!(usages.next().is_none(), "no usage past the list");
+                let jump: usize = kani::any();
+                kani::assume(jump <= count);
+                let landed = expected[..count]
+                    .get(jump)
+                    .map(|id| Usage { page: 0, id: *id });
+                assert!(field.usages().nth(jump) == landed, "a jump lands on it");
             }
         }
         // Not vacuous: a field with a range after a single usage, and each refusal.

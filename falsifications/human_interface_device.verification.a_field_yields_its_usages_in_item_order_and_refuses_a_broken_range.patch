@@ -7,16 +7,16 @@ Expected to fail: the harness's `"the model's refusal"` assertion. Kani 0.68.0 d
 placeholder for a message it cannot format, at the line of that assertion.
 
 diff --git a/src/human_interface_device.rs b/src/human_interface_device.rs
-index 644e9a4..fde6a95 100644
+index 1192c94..ed1ab43 100644
 --- a/src/human_interface_device.rs
 +++ b/src/human_interface_device.rs
-@@ -1015,7 +1015,8 @@ impl Locals {
+@@ -1022,7 +1022,8 @@ impl Locals {
          }
          let (low, high) = (minimum.value as u16, maximum.value as u16);
          let below = ReportDescriptorError::UsageMaximumBelowMinimum { offset };
 -        let span = high.checked_sub(low).ok_or(below)?;
 +        let _ = below;
 +        let span = high.wrapping_sub(low);
-         self.usage_count += u64::from(span) + 1;
+         // Saturating, so no descriptor, however long, can overflow the count.
+         self.usage_count = self.usage_count.saturating_add(u64::from(span) + 1);
          Ok(())
-     }
