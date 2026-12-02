@@ -2,7 +2,7 @@
 #   src/lib.rs:4 # swapping the operand order is the same arithmetic
 # A line without a reason is refused, and a line naming a survivor that no longer exists is
 # refused too, so this list can only shrink by a diff that says why.
-src/descriptor.rs:810 # the walk has already returned when the position equals the total, so > and >= agree
+src/descriptor.rs:812 # the walk has already returned when the position equals the total, so > and >= agree
 src/hub.rs:101 # the mask is 1 << 0, and 1 >> 0 is the same 1
 src/communications_device.rs:567 # bit 0 and bit 1 never overlap, so | and ^ build the same word
 src/request.rs:239 # the descriptor type fills the high byte and the index the low byte, so | and ^ build the same word

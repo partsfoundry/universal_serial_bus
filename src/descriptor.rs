@@ -271,10 +271,12 @@ pub enum Speed {
 /// sizes each speed allows: 8 at low speed, 8, 16, 32 or 64 at full speed, and 64 at high speed.
 /// At `SuperSpeed` it is an exponent and must be 9, for 512 bytes (USB 3.2 section 9.6.1).
 /// Refusing anything else matters because the host controller is told this number and sizes every
-/// control transfer by it. Linux's hub driver also refuses a low-speed device that does not declare
-/// 8, and accepts 8 to 64 at high speed with a warning (`drivers/usb/core/hub.c` at
-/// `torvalds/linux@23c62304dde29abe92013d85910d03a77dada35d`); this function refuses that, as the
-/// specification does.
+/// control transfer by it. Below `SuperSpeed`, OpenBSD's `usbd_new_device`
+/// (`sys/dev/usb/usb_subr.c` at `openbsd/src@67bfa48e18f3f4f81c6fac4fde6b56b5a5ffc2c1`) also
+/// refuses a low-speed device that declares anything but 8, and refuses any size other than 8, 16,
+/// 32 or 64. It accepts any of those four at high speed, where this function accepts only 64, as
+/// section 5.5.3 does. At `SuperSpeed` it reads the byte as an exponent too, but takes 0xff as 9
+/// and accepts exponents 3 to 6; this function accepts only 9, as USB 3.2 does.
 ///
 /// # Errors
 ///

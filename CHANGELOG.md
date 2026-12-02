@@ -69,7 +69,7 @@ sentence beside it.
   of class 3 with its report descriptor's length and its interrupt `IN` endpoint, and refuses with
   `HumanInterfaceDeviceError`, which wraps `DescriptorError`. `get_report_descriptor` builds the
   request for the report descriptor, `items` reads it one item at a time, and `main_items` parses
-  it into `ReportField` values and collections, refusing with `ReportDescriptorError`. Three Kani
+  it into `ReportField` values and collections, refusing with `ReportDescriptorError`. Five Kani
   harnesses prove them, and a third fuzz target reaches report descriptors of any length.
 - The `communications_device` class module, a serial port on the abstract control model:
   `find_abstract_control_model` matches the communications interface, its notification endpoint

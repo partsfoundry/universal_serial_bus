@@ -738,8 +738,12 @@ pub struct ReportField<'a> {
     /// The least value a data field reports (`Logical Minimum`).
     pub logical_minimum: i64,
     /// The greatest value a data field reports (`Logical Maximum`). When `logical_minimum` is
-    /// not negative, the maximum is read unsigned, as Linux and Windows read it, since devices
-    /// write 0 to 255 as `15 00 25 ff`.
+    /// not negative, the maximum is read unsigned, since devices write 0 to 255 as `15 00 25 ff`.
+    /// Section 5.8 says a report field whose two limits are both positive holds unsigned values. It
+    /// does not say how to read the item's own data, so reading an item with its top bit set as a
+    /// positive limit is this crate's choice. OpenBSD's `hid_get_item`
+    /// (`sys/dev/hid/hid.c` at `openbsd/src@67bfa48e18f3f4f81c6fac4fde6b56b5a5ffc2c1`) reads the
+    /// maximum signed whatever the minimum is.
     pub logical_maximum: i64,
     /// `Physical Minimum`, the physical value `logical_minimum` stands for.
     pub physical_minimum: i64,

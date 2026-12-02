@@ -1,6 +1,6 @@
 # The class modules' proofs
 
-The README lists the proofs about chapter 9. These are the other nineteen, about the class
+The README lists the proofs about chapter 9. These are the other twenty-two, about the class
 modules. Each holds for every input up to the bound it names. The boot keyboard's and the hub's
 are in `src/verification.rs`, and each later module's in a `verification` module at the end of its
 own file.
