@@ -143,7 +143,7 @@ fn main() -> Result<(), TransitionError> {
     for event in [
         DeviceEvent::PowerOn,
         DeviceEvent::Reset,
-        DeviceEvent::SetAddress { bus_address: 5 },
+        DeviceEvent::SetBusAddress { bus_address: 5 },
         DeviceEvent::SetConfiguration { value: 1 },
     ] {
         state = state.transition(event)?;
@@ -152,7 +152,7 @@ fn main() -> Result<(), TransitionError> {
 
     // A configured device takes no new address until it is deconfigured.
     assert_eq!(
-        state.transition(DeviceEvent::SetAddress { bus_address: 6 }),
+        state.transition(DeviceEvent::SetBusAddress { bus_address: 6 }),
         Err(TransitionError::BusAddressWhileConfigured)
     );
     let deconfigured = state.transition(DeviceEvent::SetConfiguration { value: 0 })?;
@@ -187,7 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(status.is_connected() && status.has_changed(PortChange::Connection));
 
     // Acknowledge the change, then reset the port so the device answers at address 0.
-    // `PortConnection::changed(port)` carries out these steps, with the debounce and the waits.
+    // `PortConnection::after_status_change(port)` carries out these steps, with the debounce and the waits.
     let _acknowledge = clear_port_change(port, PortChange::Connection);
     let _reset = set_port_feature(port, PortFeature::Reset);
     Ok(())

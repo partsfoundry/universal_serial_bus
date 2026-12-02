@@ -8,8 +8,9 @@ use super::descriptor::{
     EndpointDescriptor, INTERFACE, InterfaceDescriptor, Speed, WalkedDescriptor,
     control_packet_size_code,
 };
+use super::device_state::MAXIMUM_BUS_ADDRESS;
 use super::enumeration::verification::{any_enumeration, any_speed};
-use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, MAXIMUM_BUS_ADDRESS, Progress};
+use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, EnumerationProgress};
 use super::hub::{
     CONNECTION_DEBOUNCE_MILLISECONDS, DEBOUNCE_TIMEOUT_MILLISECONDS, HubDescriptor, HubStatus,
     Phase, PortAction, PortChange, PortConnection, PortProgress, PortStatus,
@@ -513,7 +514,7 @@ fn the_enumeration_step_is_total() {
     let len: usize = kani::any();
     kani::assume(len <= reply.len());
     match enumeration.consume(&reply[..len]) {
-        Ok(Progress::Continue(next)) => {
+        Ok(EnumerationProgress::Continue(next)) => {
             assert!(
                 next.rank() > enumeration.rank(),
                 "every step moves the plan on"
@@ -529,7 +530,7 @@ fn the_enumeration_step_is_total() {
             );
             kani::cover!(true, "a step continues");
         }
-        Ok(Progress::Enumerated(device)) => {
+        Ok(EnumerationProgress::Enumerated(device)) => {
             assert!(
                 device.bus_address == enumeration.bus_address(),
                 "the device has the plan's address"
@@ -608,7 +609,7 @@ fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
     let reply: [u8; 20] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= reply.len());
-    if let Ok(Progress::Continue(next)) = enumeration.consume(&reply[..len]) {
+    if let Ok(EnumerationProgress::Continue(next)) = enumeration.consume(&reply[..len]) {
         assert!(
             next.bus_address() == bus_address,
             "a step keeps the address"
@@ -820,7 +821,7 @@ fn stage_in_bounds(stage: Stage) -> bool {
 /// counters never overflow, never pass their timeouts and stay whole multiples of their step. A
 /// change bit is cleared only when the port reported it, and every request goes to the plan's own
 /// port. Every wait is at least a millisecond. The port is reset only after a status read showed
-/// a device connected to a powered port. [`PortConnection::new`] and [`PortConnection::changed`]
+/// a device connected to a powered port. [`PortConnection::new`] and [`PortConnection::after_status_change`]
 /// start in bounds, so by induction every run of the plan stays in bounds. The harness does not
 /// prove that a run ends: a hub that reports a new connection during each reset keeps the plan
 /// going, as it should.

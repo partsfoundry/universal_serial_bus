@@ -14,7 +14,7 @@
 //! - [`set_line_coding`], [`get_line_coding`], [`set_control_line_state`] and [`send_break`]
 //!   build the class requests of PSTN 1.2 section 6.3, and [`LineCoding`] is the seven bytes the
 //!   first two carry.
-//! - [`SerialState::from_notification`] reads the `SERIAL_STATE` notification of PSTN 1.2
+//! - [`SerialState::parse`] reads the `SERIAL_STATE` notification of PSTN 1.2
 //!   section 6.5, which reports the carrier lines, a break and line errors.
 //!
 //! The bytes on the data interface, the transfers themselves and the other subclasses of
@@ -45,7 +45,7 @@ pub const MAXIMUM_SERIAL_PROTOCOL: u8 = 0x06;
 
 /// `bDescriptorType` of a functional descriptor in an interface (CDC 1.2 section 5.2.3, table 12).
 #[doc(alias = "CS_INTERFACE")]
-pub const CLASS_SPECIFIC_INTERFACE: u8 = 0x24;
+pub const CLASS_SPECIFIC_INTERFACE_DESCRIPTOR_TYPE: u8 = 0x24;
 /// `bDescriptorSubtype` of the header functional descriptor (CDC 1.2 section 5.2.3, table 13),
 /// which opens the functional descriptors.
 const HEADER: u8 = 0x00;
@@ -105,28 +105,28 @@ pub enum CommunicationsDeviceError {
     /// union functional descriptor, or with a union that does not name it as the controlling
     /// interface.
     #[non_exhaustive]
-    MissingFunctionalDescriptor {
+    NoFunctionalDescriptor {
         /// The communications interface.
         interface: u8,
     },
     /// A communications interface without an interrupt `IN` endpoint, numbered above 0 with
     /// packets of at least one byte, for its notifications.
     #[non_exhaustive]
-    MissingNotificationEndpoint {
+    NoNotificationEndpoint {
         /// The communications interface.
         interface: u8,
     },
     /// No interface of class 10 at alternate setting 0, with the number the union names, follows
     /// the communications interface.
     #[non_exhaustive]
-    MissingDataInterface {
+    NoDataInterface {
         /// The data interface the union named.
         interface: u8,
     },
     /// A data interface that lacks a bulk `IN` endpoint, a bulk `OUT` endpoint, or both, numbered
     /// above 0 with packets of at least one byte.
     #[non_exhaustive]
-    MissingBulkEndpoint {
+    NoBulkEndpoint {
         /// The data interface.
         interface: u8,
     },
@@ -148,18 +148,18 @@ impl core::fmt::Display for CommunicationsDeviceError {
             Self::NoAbstractControlModel => {
                 f.write_str("no abstract control model interface in the configuration")
             }
-            Self::MissingFunctionalDescriptor { interface } => write!(
+            Self::NoFunctionalDescriptor { interface } => write!(
                 f,
                 "communications interface {interface} lacks a header, abstract control management or union functional descriptor"
             ),
-            Self::MissingNotificationEndpoint { interface } => write!(
+            Self::NoNotificationEndpoint { interface } => write!(
                 f,
                 "communications interface {interface} lacks an interrupt in endpoint"
             ),
-            Self::MissingDataInterface { interface } => {
+            Self::NoDataInterface { interface } => {
                 write!(f, "data interface {interface} does not follow its union")
             }
-            Self::MissingBulkEndpoint { interface } => write!(
+            Self::NoBulkEndpoint { interface } => write!(
                 f,
                 "data interface {interface} lacks a bulk in or a bulk out endpoint"
             ),
@@ -189,9 +189,9 @@ pub struct AbstractControlModel {
     pub capabilities: u8,
     /// The notification endpoint's number and direction (`0x81` for endpoint 1 `IN`), with the
     /// reserved bits 6:4 of `bEndpointAddress` cleared.
-    pub notification: u8,
+    pub notification_endpoint: u8,
     /// The notification endpoint's packet size in bytes (`wMaxPacketSize` bits 10:0), at least 1.
-    pub notification_packet_bytes: u16,
+    pub notification_maximum_packet_bytes: u16,
     /// The notification endpoint's `bInterval`, as the device sent it.
     pub notification_interval: u8,
     /// The data interface's number, as the union names it.
@@ -199,11 +199,11 @@ pub struct AbstractControlModel {
     /// The bulk `IN` endpoint's number and direction, with the reserved bits cleared.
     pub bulk_in: u8,
     /// The bulk `IN` endpoint's packet size in bytes, at least 1.
-    pub bulk_in_packet_bytes: u16,
+    pub bulk_in_maximum_packet_bytes: u16,
     /// The bulk `OUT` endpoint's number and direction, with the reserved bits cleared.
     pub bulk_out: u8,
     /// The bulk `OUT` endpoint's packet size in bytes, at least 1.
-    pub bulk_out_packet_bytes: u16,
+    pub bulk_out_maximum_packet_bytes: u16,
 }
 
 /// Whether `interface` is a communications interface of the abstract control model, with a
@@ -243,12 +243,12 @@ impl Control {
     /// as its controlling interface and at least one subordinate.
     fn read(&mut self, descriptor: &[u8]) {
         match *descriptor {
-            [_, CLASS_SPECIFIC_INTERFACE, HEADER, ..] if descriptor.len() >= 5 => {
+            [_, CLASS_SPECIFIC_INTERFACE_DESCRIPTOR_TYPE, HEADER, ..] if descriptor.len() >= 5 => {
                 self.header = true;
             }
             [
                 _,
-                CLASS_SPECIFIC_INTERFACE,
+                CLASS_SPECIFIC_INTERFACE_DESCRIPTOR_TYPE,
                 ABSTRACT_CONTROL_MANAGEMENT,
                 capabilities,
                 ..,
@@ -257,7 +257,7 @@ impl Control {
             }
             [
                 _,
-                CLASS_SPECIFIC_INTERFACE,
+                CLASS_SPECIFIC_INTERFACE_DESCRIPTOR_TYPE,
                 UNION,
                 controlling,
                 subordinate,
@@ -274,10 +274,10 @@ impl Control {
         let interface = self.interface.number;
         let (Some(capabilities), Some(data_interface)) = (self.capabilities, self.data_interface)
         else {
-            return Err(CommunicationsDeviceError::MissingFunctionalDescriptor { interface });
+            return Err(CommunicationsDeviceError::NoFunctionalDescriptor { interface });
         };
         let Some(notification) = self.notification else {
-            return Err(CommunicationsDeviceError::MissingNotificationEndpoint { interface });
+            return Err(CommunicationsDeviceError::NoNotificationEndpoint { interface });
         };
         Ok(Ready {
             control: self.interface,
@@ -324,7 +324,7 @@ impl State {
             },
             State::Data(ready, ..) => (
                 State::Outside,
-                Some(CommunicationsDeviceError::MissingBulkEndpoint {
+                Some(CommunicationsDeviceError::NoBulkEndpoint {
                     interface: ready.data_interface,
                 }),
             ),
@@ -369,7 +369,7 @@ impl State {
 /// let serial = find_abstract_control_model(&configuration)?;
 /// let interfaces = (serial.control_interface, serial.data_interface, serial.capabilities);
 /// assert_eq!(interfaces, (0, 1, CAPABILITY_LINE_CODING));
-/// assert_eq!((serial.notification, serial.bulk_in, serial.bulk_out), (0x82, 0x81, 0x01));
+/// assert_eq!((serial.notification_endpoint, serial.bulk_in, serial.bulk_out), (0x82, 0x81, 0x01));
 /// # Ok(())
 /// # }
 /// ```
@@ -389,7 +389,7 @@ pub fn find_abstract_control_model(
                 state = match left {
                     _ if is_serial_control(&interface) => {
                         if let State::Waiting(ready) = left {
-                            refusal = Some(CommunicationsDeviceError::MissingDataInterface {
+                            refusal = Some(CommunicationsDeviceError::NoDataInterface {
                                 interface: ready.data_interface,
                             });
                         }
@@ -438,7 +438,7 @@ pub fn find_abstract_control_model(
     }
     let (left, incomplete) = state.leave();
     if let State::Waiting(ready) = left {
-        return Err(CommunicationsDeviceError::MissingDataInterface {
+        return Err(CommunicationsDeviceError::NoDataInterface {
             interface: ready.data_interface,
         });
     }
@@ -459,14 +459,14 @@ fn serial_port(
         control_interface: ready.control.number,
         protocol: ready.control.protocol,
         capabilities: ready.capabilities,
-        notification: ready.notification.number_and_direction,
-        notification_packet_bytes: ready.notification.maximum_packet_bytes,
+        notification_endpoint: ready.notification.number_and_direction,
+        notification_maximum_packet_bytes: ready.notification.maximum_packet_bytes,
         notification_interval: ready.notification.interval,
         data_interface: ready.data_interface,
         bulk_in: bulk_in.number_and_direction,
-        bulk_in_packet_bytes: bulk_in.maximum_packet_bytes,
+        bulk_in_maximum_packet_bytes: bulk_in.maximum_packet_bytes,
         bulk_out: bulk_out.number_and_direction,
-        bulk_out_packet_bytes: bulk_out.maximum_packet_bytes,
+        bulk_out_maximum_packet_bytes: bulk_out.maximum_packet_bytes,
     }
 }
 
@@ -509,7 +509,7 @@ pub const fn set_line_coding(interface: u8) -> SetupPacket {
 }
 
 /// **`GET_LINE_CODING`, on the communications interface `interface`** (PSTN 1.2 section 6.3):
-/// the device answers seven bytes, which [`LineCoding::from_le_bytes`] reads.
+/// the device answers seven bytes, which [`LineCoding::parse`] reads.
 ///
 /// # Examples
 ///
@@ -691,7 +691,7 @@ impl core::fmt::Display for LineCodingError {
 impl core::error::Error for LineCodingError {}
 
 /// **A line coding** (PSTN 1.2 section 6.3): the rate, stop bits, parity and data bits of the
-/// serial line. Only [`LineCoding::new`] and [`LineCoding::from_le_bytes`] build one, so every
+/// serial line. Only [`LineCoding::new`] and [`LineCoding::parse`] build one, so every
 /// value has a data bit count the specification defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LineCoding {
@@ -751,13 +751,13 @@ impl LineCoding {
     /// use universal_serial_bus_host::communications_device::{LineCoding, LineCodingError, Parity};
     ///
     /// # fn main() -> Result<(), LineCodingError> {
-    /// let coding = LineCoding::from_le_bytes(&[0x80, 0x25, 0, 0, 0, 2, 7])?;
+    /// let coding = LineCoding::parse(&[0x80, 0x25, 0, 0, 0, 2, 7])?;
     /// let read = (coding.bits_per_second(), coding.parity(), coding.data_bits());
     /// assert_eq!(read, (9600, Parity::Even, 7));
     /// # Ok(())
     /// # }
     /// ```
-    pub fn from_le_bytes(bytes: &[u8]) -> Result<LineCoding, LineCodingError> {
+    pub fn parse(bytes: &[u8]) -> Result<LineCoding, LineCodingError> {
         let &[rate_0, rate_1, rate_2, rate_3, stop_bits, parity, data_bits] = bytes else {
             return Err(LineCodingError::WrongLength {
                 received_bytes: bytes.len(),
@@ -901,13 +901,13 @@ impl SerialState {
     /// use universal_serial_bus_host::communications_device::{SerialState, SerialStateError};
     ///
     /// # fn main() -> Result<(), SerialStateError> {
-    /// let state = SerialState::from_notification(&[0xa1, 0x20, 0, 0, 0, 0, 2, 0, 0x03, 0])?;
+    /// let state = SerialState::parse(&[0xa1, 0x20, 0, 0, 0, 0, 2, 0, 0x03, 0])?;
     /// assert!(state.has_receive_carrier() && state.has_transmit_carrier());
     /// assert!(!state.has_overrun());
     /// # Ok(())
     /// # }
     /// ```
-    pub fn from_notification(bytes: &[u8]) -> Result<SerialState, SerialStateError> {
+    pub fn parse(bytes: &[u8]) -> Result<SerialState, SerialStateError> {
         let &[
             request_type,
             notification,
@@ -1058,14 +1058,14 @@ mod tests {
                 control_interface: 0,
                 protocol: 1,
                 capabilities: CAPABILITY_LINE_CODING | CAPABILITY_SEND_BREAK,
-                notification: 0x83,
-                notification_packet_bytes: 10,
+                notification_endpoint: 0x83,
+                notification_maximum_packet_bytes: 10,
                 notification_interval: 32,
                 data_interface: 1,
                 bulk_in: 0x81,
-                bulk_in_packet_bytes: 512,
+                bulk_in_maximum_packet_bytes: 512,
                 bulk_out: 0x02,
-                bulk_out_packet_bytes: 512,
+                bulk_out_maximum_packet_bytes: 512,
             }
         );
     }
@@ -1091,15 +1091,18 @@ mod tests {
         );
         assert_eq!(
             (
-                serial.notification,
-                serial.notification_packet_bytes,
+                serial.notification_endpoint,
+                serial.notification_maximum_packet_bytes,
                 serial.notification_interval
             ),
             (0x81, 16, 32)
         );
         assert_eq!((serial.bulk_in, serial.bulk_out), (0x82, 0x02));
         assert_eq!(
-            (serial.bulk_in_packet_bytes, serial.bulk_out_packet_bytes),
+            (
+                serial.bulk_in_maximum_packet_bytes,
+                serial.bulk_out_maximum_packet_bytes
+            ),
             (64, 64)
         );
     }
@@ -1133,7 +1136,7 @@ mod tests {
             let (configuration, total) = without(offset, length);
             assert_eq!(
                 find_abstract_control_model(&configuration[..total]),
-                Err(MissingFunctionalDescriptor { interface: 0 }),
+                Err(NoFunctionalDescriptor { interface: 0 }),
                 "without the descriptor at {offset}"
             );
         }
@@ -1147,7 +1150,7 @@ mod tests {
         configuration[35] = 2;
         assert_eq!(
             find_abstract_control_model(&configuration),
-            Err(MissingFunctionalDescriptor { interface: 0 })
+            Err(NoFunctionalDescriptor { interface: 0 })
         );
         // The union before the header.
         let mut configuration = SERIAL_PORT;
@@ -1155,7 +1158,7 @@ mod tests {
         configuration[32..37].copy_from_slice(&[5, 0x24, 0, 0x20, 1]);
         assert_eq!(
             find_abstract_control_model(&configuration),
-            Err(MissingFunctionalDescriptor { interface: 0 })
+            Err(NoFunctionalDescriptor { interface: 0 })
         );
     }
 
@@ -1166,7 +1169,7 @@ mod tests {
         configuration[18] = 3;
         assert_eq!(
             find_abstract_control_model(&configuration[..total]),
-            Err(MissingFunctionalDescriptor { interface: 0 })
+            Err(NoFunctionalDescriptor { interface: 0 })
         );
         // The abstract control management first, then the header and call management.
         let mut configuration = SERIAL_PORT;
@@ -1175,7 +1178,7 @@ mod tests {
         configuration[27..32].copy_from_slice(&[5, 0x24, 1, 0, 1]);
         assert_eq!(
             find_abstract_control_model(&configuration),
-            Err(MissingFunctionalDescriptor { interface: 0 })
+            Err(NoFunctionalDescriptor { interface: 0 })
         );
     }
 
@@ -1184,14 +1187,14 @@ mod tests {
         let (configuration, total) = without(37, 7);
         assert_eq!(
             find_abstract_control_model(&configuration[..total]),
-            Err(MissingNotificationEndpoint { interface: 0 })
+            Err(NoNotificationEndpoint { interface: 0 })
         );
         // An interrupt `OUT` endpoint is not one.
         let mut configuration = SERIAL_PORT;
         configuration[39] = 0x03;
         assert_eq!(
             find_abstract_control_model(&configuration),
-            Err(MissingNotificationEndpoint { interface: 0 })
+            Err(NoNotificationEndpoint { interface: 0 })
         );
     }
 
@@ -1201,19 +1204,19 @@ mod tests {
         configuration[2] = 44;
         assert_eq!(
             find_abstract_control_model(&configuration[..44]),
-            Err(MissingDataInterface { interface: 1 })
+            Err(NoDataInterface { interface: 1 })
         );
         let mut configuration = SERIAL_PORT;
         configuration[46] = 2;
         assert_eq!(
             find_abstract_control_model(&configuration),
-            Err(MissingDataInterface { interface: 1 })
+            Err(NoDataInterface { interface: 1 })
         );
         let mut configuration = SERIAL_PORT;
         configuration[49] = 0xff;
         assert_eq!(
             find_abstract_control_model(&configuration),
-            Err(MissingDataInterface { interface: 1 })
+            Err(NoDataInterface { interface: 1 })
         );
     }
 
@@ -1223,14 +1226,14 @@ mod tests {
         configuration[2] = 60;
         assert_eq!(
             find_abstract_control_model(&configuration[..60]),
-            Err(MissingBulkEndpoint { interface: 1 })
+            Err(NoBulkEndpoint { interface: 1 })
         );
         // Two `OUT` endpoints are not a pair.
         let mut configuration = SERIAL_PORT;
         configuration[62] = 0x01;
         assert_eq!(
             find_abstract_control_model(&configuration),
-            Err(MissingBulkEndpoint { interface: 1 })
+            Err(NoBulkEndpoint { interface: 1 })
         );
     }
 
@@ -1320,7 +1323,7 @@ mod tests {
                         parity_code as u8,
                         data_bits,
                     ];
-                    let coding = LineCoding::from_le_bytes(&bytes).unwrap();
+                    let coding = LineCoding::parse(&bytes).unwrap();
                     assert_eq!(coding.bits_per_second(), 38_400);
                     assert_eq!((coding.stop_bits(), coding.parity()), (stop, parity));
                     assert_eq!(coding.data_bits(), data_bits);
@@ -1334,24 +1337,24 @@ mod tests {
     fn the_line_coding_refuses_what_section_six_three_leaves_undefined() {
         use LineCodingError::*;
         assert_eq!(
-            LineCoding::from_le_bytes(&[0; 6]),
+            LineCoding::parse(&[0; 6]),
             Err(WrongLength { received_bytes: 6 })
         );
         assert_eq!(
-            LineCoding::from_le_bytes(&[0; 8]),
+            LineCoding::parse(&[0; 8]),
             Err(WrongLength { received_bytes: 8 })
         );
         assert_eq!(
-            LineCoding::from_le_bytes(&[0, 0, 0, 0, 3, 0, 8]),
+            LineCoding::parse(&[0, 0, 0, 0, 3, 0, 8]),
             Err(UndefinedStopBits { code: 3 })
         );
         assert_eq!(
-            LineCoding::from_le_bytes(&[0, 0, 0, 0, 0, 5, 8]),
+            LineCoding::parse(&[0, 0, 0, 0, 0, 5, 8]),
             Err(UndefinedParity { code: 5 })
         );
         for data_bits in [0, 4, 9, 15, 17, 255] {
             assert_eq!(
-                LineCoding::from_le_bytes(&[0, 0, 0, 0, 0, 0, data_bits]),
+                LineCoding::parse(&[0, 0, 0, 0, 0, 0, data_bits]),
                 Err(UndefinedDataBits { data_bits })
             );
             assert_eq!(
@@ -1374,7 +1377,7 @@ mod tests {
         ];
         for bit in 0..7 {
             let notification = [0xa1, 0x20, 0, 0, 3, 0, 2, 0, 1 << bit, 0];
-            let state = SerialState::from_notification(&notification).unwrap();
+            let state = SerialState::parse(&notification).unwrap();
             assert_eq!(state.interface(), 3);
             for (other, read) in readers.iter().enumerate() {
                 assert_eq!(read(&state), other == bit, "bit {bit}, reader {other}");
@@ -1386,9 +1389,9 @@ mod tests {
     fn the_serial_state_refuses_other_notifications_and_reserved_bits() {
         use SerialStateError::*;
         let good = [0xa1, 0x20, 0, 0, 0, 0, 2, 0, 0, 0];
-        assert!(SerialState::from_notification(&good).is_ok());
+        assert!(SerialState::parse(&good).is_ok());
         assert_eq!(
-            SerialState::from_notification(&good[..9]),
+            SerialState::parse(&good[..9]),
             Err(WrongLength { received_bytes: 9 })
         );
         // Each header byte changed: request type, notification, value, length.
@@ -1396,7 +1399,7 @@ mod tests {
             let mut notification = good;
             notification[index] = value;
             assert_eq!(
-                SerialState::from_notification(&notification),
+                SerialState::parse(&notification),
                 Err(NotSerialState),
                 "byte {index}"
             );
@@ -1404,13 +1407,13 @@ mod tests {
         let mut notification = good;
         notification[8] = 0x80;
         assert_eq!(
-            SerialState::from_notification(&notification),
+            SerialState::parse(&notification),
             Err(ReservedBits { state: 0x80 })
         );
         notification[8] = 0;
         notification[9] = 1;
         assert_eq!(
-            SerialState::from_notification(&notification),
+            SerialState::parse(&notification),
             Err(ReservedBits { state: 0x100 })
         );
     }
@@ -1424,19 +1427,19 @@ mod tests {
             "no abstract control model interface in the configuration"
         );
         assert_eq!(
-            MissingFunctionalDescriptor { interface: 0 }.to_string(),
+            NoFunctionalDescriptor { interface: 0 }.to_string(),
             "communications interface 0 lacks a header, abstract control management or union functional descriptor"
         );
         assert_eq!(
-            MissingNotificationEndpoint { interface: 0 }.to_string(),
+            NoNotificationEndpoint { interface: 0 }.to_string(),
             "communications interface 0 lacks an interrupt in endpoint"
         );
         assert_eq!(
-            MissingDataInterface { interface: 1 }.to_string(),
+            NoDataInterface { interface: 1 }.to_string(),
             "data interface 1 does not follow its union"
         );
         assert_eq!(
-            MissingBulkEndpoint { interface: 1 }.to_string(),
+            NoBulkEndpoint { interface: 1 }.to_string(),
             "data interface 1 lacks a bulk in or a bulk out endpoint"
         );
         assert_eq!(
@@ -1541,9 +1544,9 @@ mod verification {
                 "a bulk OUT endpoint, never endpoint zero"
             );
             assert!(
-                serial.notification_packet_bytes != 0
-                    && serial.bulk_in_packet_bytes != 0
-                    && serial.bulk_out_packet_bytes != 0,
+                serial.notification_maximum_packet_bytes != 0
+                    && serial.bulk_in_maximum_packet_bytes != 0
+                    && serial.bulk_out_maximum_packet_bytes != 0,
                 "packets of a byte or more"
             );
         }
@@ -1559,7 +1562,7 @@ mod verification {
         let bytes: [u8; 8] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= bytes.len());
-        if let Ok(coding) = LineCoding::from_le_bytes(&bytes[..len]) {
+        if let Ok(coding) = LineCoding::parse(&bytes[..len]) {
             assert!(len == 7, "seven bytes");
             assert!(
                 matches!(coding.data_bits(), 5..=8 | 16),
@@ -1581,7 +1584,7 @@ mod verification {
         let bytes: [u8; 12] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= bytes.len());
-        if let Ok(state) = SerialState::from_notification(&bytes[..len]) {
+        if let Ok(state) = SerialState::parse(&bytes[..len]) {
             assert!(len == 10, "ten bytes");
             assert!(
                 bytes[0] == 0xa1 && bytes[1] == 0x20,

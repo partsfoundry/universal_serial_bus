@@ -69,7 +69,7 @@ pub const HUB_DESCRIPTOR_HEADER_BYTES: usize = 7;
 /// The most bytes a hub descriptor can hold (USB 2.0 Table 11-13): the header, then two bitmaps
 /// of 32 bytes each for a hub of 255 ports. A host that asks for this many with
 /// [`get_hub_descriptor`] gets the whole descriptor of any hub in one request.
-pub const HUB_DESCRIPTOR_MAXIMUM_BYTES: u16 = 7 + 32 + 32;
+pub const MAXIMUM_HUB_DESCRIPTOR_BYTES: u16 = 7 + 32 + 32;
 /// How many bytes a hub's or a port's `GET_STATUS` reply holds (USB 2.0 sections 11.24.2.6 and
 /// 11.24.2.7): the status word, then the change word.
 pub const STATUS_BYTES: usize = 4;
@@ -1183,7 +1183,7 @@ const fn to_port(direction: Direction) -> RequestType {
 /// **`GetHubDescriptor`, at most `length` bytes** (USB 2.0 section 11.24.2.5): the hub class's own
 /// `GET_DESCRIPTOR`, sent to the device as a class request with the hub descriptor's type in
 /// `wValue`. A hub answers with fewer bytes when its descriptor is shorter, and
-/// [`HUB_DESCRIPTOR_MAXIMUM_BYTES`] holds the descriptor of any hub.
+/// [`MAXIMUM_HUB_DESCRIPTOR_BYTES`] holds the descriptor of any hub.
 ///
 /// # Examples
 ///
@@ -1429,7 +1429,7 @@ pub enum PortProgress {
     Continue(PortConnection),
     /// The port is reset and enabled and the reset recovery time has passed: a device at `speed`
     /// answers at address 0, and the host enumerates it. A plan started with
-    /// [`PortConnection::changed`] ends here only after a connection change, so a device the host
+    /// [`PortConnection::after_status_change`] ends here only after a connection change, so a device the host
     /// had on this port is gone and the host tears it down first.
     Enabled {
         /// The device's speed, as the port's status reports it.
@@ -1560,7 +1560,7 @@ pub(crate) enum Stage {
 /// that has ended cannot be driven further. Every request it builds goes to its own port.
 ///
 /// Start one with [`PortConnection::new`] for each port after the hub is powered on, and with
-/// [`PortConnection::changed`] for each port the status change endpoint names
+/// [`PortConnection::after_status_change`] for each port the status change endpoint names
 /// ([`HubDescriptor::status_changes`]). Only one device may answer at address 0 at a time, so a
 /// host brings up one port and enumerates its device to the end of `SET_ADDRESS` before it resets
 /// the next. [`PortConnection::next_action`] shows the host's loop.
@@ -1591,7 +1591,7 @@ impl PortConnection {
     /// The plan for `port` after the status change endpoint named it: read and clear its
     /// changes, then bring it up if the connection changed, or report
     /// [`PortProgress::OtherChange`] if not.
-    pub const fn changed(port: NonZeroU8) -> PortConnection {
+    pub const fn after_status_change(port: NonZeroU8) -> PortConnection {
         PortConnection {
             port,
             stage: Stage::ReadStatus(Phase::Changed),

@@ -16,7 +16,7 @@
 //! **A request is an event only once the device has acknowledged it.** A device answers a
 //! `SET_CONFIGURATION` whose value names none of its configurations with a request error (USB 2.0
 //! section 9.4.7), and a request that stalls changes no state. So a caller hands
-//! [`DeviceEvent::SetAddress`] and [`DeviceEvent::SetConfiguration`] to the model after the status
+//! [`DeviceEvent::SetBusAddress`] and [`DeviceEvent::SetConfiguration`] to the model after the status
 //! stage completes, and checks a configuration value against the device's configuration
 //! descriptors ([`crate::descriptor::ConfigurationHeader`]) itself.
 
@@ -157,10 +157,10 @@ pub enum DeviceEvent {
     PowerOff,
     /// The port signaled a reset (USB 2.0 sections 9.1.1.3 and 7.1.7.5).
     Reset,
-    /// (`SetAddress`, the `SET_ADDRESS` request of USB 2.0 section 9.4.6): the device acknowledged
-    /// `SET_ADDRESS` to `bus_address`. The value 0 returns it to the default address.
-    #[doc(alias = "set bus address")]
-    SetAddress {
+    /// The device acknowledged `SET_ADDRESS` to `bus_address` (USB 2.0 section 9.4.6). The value 0
+    /// returns it to the default address.
+    #[doc(alias = "SET_ADDRESS")]
+    SetBusAddress {
         /// The address the request's `wValue` carried.
         bus_address: u8,
     },
@@ -252,7 +252,7 @@ impl DeviceState {
     ///   [`DeviceEvent::PowerOff`] returns any powered device, suspended or not, to attached.
     /// - [`DeviceEvent::Reset`] moves any powered device to default, suspended or not, and forgets
     ///   the address and the configuration: reset signaling is bus activity.
-    /// - [`DeviceEvent::SetAddress`] in default moves to address, or stays in default for address
+    /// - [`DeviceEvent::SetBusAddress`] in default moves to address, or stays in default for address
     ///   0. In address it takes the new address, or returns to default for 0.
     /// - [`DeviceEvent::SetConfiguration`] in address moves to configured, or stays in address for
     ///   0. In configured it takes the new configuration, or returns to address for 0.
@@ -272,14 +272,14 @@ impl DeviceState {
     /// let state = DeviceState::Attached
     ///     .transition(DeviceEvent::PowerOn)?
     ///     .transition(DeviceEvent::Reset)?
-    ///     .transition(DeviceEvent::SetAddress { bus_address: 5 })?
+    ///     .transition(DeviceEvent::SetBusAddress { bus_address: 5 })?
     ///     .transition(DeviceEvent::SetConfiguration { value: 1 })?;
     /// assert!(matches!(state, DeviceState::Configured { .. }));
     /// assert_eq!(state.bus_address(), Some(5));
     ///
     /// // A configured device is deconfigured before it takes a new address.
     /// assert_eq!(
-    ///     state.transition(DeviceEvent::SetAddress { bus_address: 6 }),
+    ///     state.transition(DeviceEvent::SetBusAddress { bus_address: 6 }),
     ///     Err(TransitionError::BusAddressWhileConfigured)
     /// );
     /// # Ok(())
@@ -299,7 +299,7 @@ impl DeviceState {
                 DeviceState::Attached => Err(TransitionError::NotPowered),
                 _ => Ok(DeviceState::Default),
             },
-            DeviceEvent::SetAddress { bus_address } => self.set_bus_address(bus_address),
+            DeviceEvent::SetBusAddress { bus_address } => self.set_bus_address(bus_address),
             DeviceEvent::SetConfiguration { value } => self.set_configuration(value),
             DeviceEvent::Suspend => match self.awake_state() {
                 Ok(from) => Ok(DeviceState::Suspended { from }),
@@ -324,7 +324,7 @@ impl DeviceState {
     ///
     /// assert_eq!(DeviceState::Default.bus_address(), Some(0));
     /// assert_eq!(DeviceState::Powered.bus_address(), None);
-    /// let addressed = DeviceState::Default.transition(DeviceEvent::SetAddress { bus_address: 9 });
+    /// let addressed = DeviceState::Default.transition(DeviceEvent::SetBusAddress { bus_address: 9 });
     /// assert_eq!(addressed.map(DeviceState::bus_address), Ok(Some(9)));
     /// ```
     pub const fn bus_address(self) -> Option<u8> {
@@ -477,7 +477,7 @@ mod tests {
             (DeviceEvent::PowerOn, DeviceState::Powered),
             (DeviceEvent::Reset, DeviceState::Default),
             (
-                DeviceEvent::SetAddress { bus_address: 7 },
+                DeviceEvent::SetBusAddress { bus_address: 7 },
                 DeviceState::Addressed {
                     bus_address: bus_address(7),
                 },
@@ -533,24 +533,24 @@ mod tests {
     #[test]
     fn set_bus_address_moves_between_default_and_addressed() {
         assert_eq!(
-            DeviceState::Default.transition(DeviceEvent::SetAddress { bus_address: 0 }),
+            DeviceState::Default.transition(DeviceEvent::SetBusAddress { bus_address: 0 }),
             Ok(DeviceState::Default)
         );
         let addressed = DeviceState::Addressed {
             bus_address: bus_address(4),
         };
         assert_eq!(
-            addressed.transition(DeviceEvent::SetAddress { bus_address: 0 }),
+            addressed.transition(DeviceEvent::SetBusAddress { bus_address: 0 }),
             Ok(DeviceState::Default)
         );
         assert_eq!(
-            addressed.transition(DeviceEvent::SetAddress { bus_address: 127 }),
+            addressed.transition(DeviceEvent::SetBusAddress { bus_address: 127 }),
             Ok(DeviceState::Addressed {
                 bus_address: bus_address(127)
             })
         );
         assert_eq!(
-            DeviceState::Default.transition(DeviceEvent::SetAddress { bus_address: 1 }),
+            DeviceState::Default.transition(DeviceEvent::SetBusAddress { bus_address: 1 }),
             Ok(DeviceState::Addressed {
                 bus_address: bus_address(1)
             })
@@ -636,7 +636,7 @@ mod tests {
             ),
             (
                 DeviceState::Attached,
-                DeviceEvent::SetAddress { bus_address: 1 },
+                DeviceEvent::SetBusAddress { bus_address: 1 },
                 TransitionError::NotPowered,
             ),
             (
@@ -678,7 +678,7 @@ mod tests {
         let refused = [
             (
                 DeviceState::Powered,
-                DeviceEvent::SetAddress { bus_address: 1 },
+                DeviceEvent::SetBusAddress { bus_address: 1 },
                 TransitionError::NotReset,
             ),
             (
@@ -688,7 +688,7 @@ mod tests {
             ),
             (
                 suspended,
-                DeviceEvent::SetAddress { bus_address: 1 },
+                DeviceEvent::SetBusAddress { bus_address: 1 },
                 TransitionError::Suspended,
             ),
             (
@@ -698,22 +698,22 @@ mod tests {
             ),
             (
                 DeviceState::Default,
-                DeviceEvent::SetAddress { bus_address: 128 },
+                DeviceEvent::SetBusAddress { bus_address: 128 },
                 TransitionError::BusAddressAboveMaximum { bus_address: 128 },
             ),
             (
                 configured,
-                DeviceEvent::SetAddress { bus_address: 255 },
+                DeviceEvent::SetBusAddress { bus_address: 255 },
                 TransitionError::BusAddressAboveMaximum { bus_address: 255 },
             ),
             (
                 configured,
-                DeviceEvent::SetAddress { bus_address: 5 },
+                DeviceEvent::SetBusAddress { bus_address: 5 },
                 TransitionError::BusAddressWhileConfigured,
             ),
             (
                 configured,
-                DeviceEvent::SetAddress { bus_address: 0 },
+                DeviceEvent::SetBusAddress { bus_address: 0 },
                 TransitionError::BusAddressWhileConfigured,
             ),
             (
@@ -868,7 +868,7 @@ mod verification {
             0 => DeviceEvent::PowerOn,
             1 => DeviceEvent::PowerOff,
             2 => DeviceEvent::Reset,
-            3 => DeviceEvent::SetAddress {
+            3 => DeviceEvent::SetBusAddress {
                 bus_address: kani::any(),
             },
             4 => DeviceEvent::SetConfiguration { value: kani::any() },
@@ -906,7 +906,7 @@ mod verification {
             DeviceState::Default | DeviceState::Addressed { .. } | DeviceState::Configured { .. }
         );
         match event {
-            DeviceEvent::SetAddress { bus_address } => {
+            DeviceEvent::SetBusAddress { bus_address } => {
                 assert!(
                     next.is_err() || answers_requests,
                     "only an awake device that was reset"

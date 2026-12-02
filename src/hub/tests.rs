@@ -47,9 +47,9 @@ fn port(number: u8) -> NonZeroU8 {
 }
 
 fn hub_of(ports: u8) -> HubDescriptor {
-    let mut bytes = [0u8; HUB_DESCRIPTOR_MAXIMUM_BYTES as usize];
+    let mut bytes = [0u8; MAXIMUM_HUB_DESCRIPTOR_BYTES as usize];
     bytes[..3].copy_from_slice(&[
-        HUB_DESCRIPTOR_MAXIMUM_BYTES as u8,
+        MAXIMUM_HUB_DESCRIPTOR_BYTES as u8,
         HUB_DESCRIPTOR_TYPE,
         ports,
     ]);
@@ -171,7 +171,7 @@ fn the_requests_qemu_was_not_sent_follow_the_tables() {
         [0x20, 1, 1, 0, 0, 0, 0, 0]
     );
     assert_eq!(
-        get_hub_descriptor(HUB_DESCRIPTOR_MAXIMUM_BYTES).to_le_bytes(),
+        get_hub_descriptor(MAXIMUM_HUB_DESCRIPTOR_BYTES).to_le_bytes(),
         [0xa0, 6, 0, 0x29, 0, 0, 71, 0]
     );
 }
@@ -1123,7 +1123,9 @@ fn a_device_unplugged_during_the_reset_leaves_the_port_empty() {
 #[test]
 fn a_port_the_hub_disabled_is_reported_with_its_status() {
     let mut hub = FakePort::new(0x0101, 0x0002);
-    let ended = hub.run(PortConnection::changed(port(2))).unwrap();
+    let ended = hub
+        .run(PortConnection::after_status_change(port(2)))
+        .unwrap();
     assert!(matches!(ended, PortProgress::OtherChange(status)
         if status.has_changed(PortChange::Enable) && !status.is_enabled()));
     assert_eq!((hub.change, hub.resets, hub.waited), (0, 0, 0));
@@ -1134,7 +1136,9 @@ fn a_port_the_hub_disabled_is_reported_with_its_status() {
 #[test]
 fn a_change_without_a_connection_change_is_cleared_and_reported() {
     let mut hub = FakePort::new(0x0103, 0x0004 | 0x0008);
-    let ended = hub.run(PortConnection::changed(port(5))).unwrap();
+    let ended = hub
+        .run(PortConnection::after_status_change(port(5)))
+        .unwrap();
     assert!(matches!(ended, PortProgress::OtherChange(status)
         if status.has_changed(PortChange::Suspend) && status.has_changed(PortChange::OverCurrent)));
     assert_eq!((hub.change, hub.resets, hub.waited), (0, 0, 0));
@@ -1144,12 +1148,14 @@ fn a_change_without_a_connection_change_is_cleared_and_reported() {
 fn a_connection_change_reported_by_the_bitmap_brings_the_port_up() {
     let mut hub = FakePort::new(0x0101, 0x0001);
     assert_eq!(
-        hub.run(PortConnection::changed(port(5))).unwrap(),
+        hub.run(PortConnection::after_status_change(port(5)))
+            .unwrap(),
         PortProgress::Enabled { speed: Speed::Full }
     );
     let mut gone = FakePort::new(0x0100, 0x0001 | 0x0002);
     assert_eq!(
-        gone.run(PortConnection::changed(port(5))).unwrap(),
+        gone.run(PortConnection::after_status_change(port(5)))
+            .unwrap(),
         PortProgress::Empty
     );
     assert_eq!(gone.change, 0);
