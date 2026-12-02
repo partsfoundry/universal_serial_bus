@@ -10,12 +10,12 @@ diff --git a/src/boot_mouse.rs b/src/boot_mouse.rs
 index 42746df..c86c3c3 100644
 --- a/src/boot_mouse.rs
 +++ b/src/boot_mouse.rs
-@@ -276,7 +276,7 @@ impl MouseReport {
+@@ -276,7 +276,7 @@ impl BootReport {
      /// # }
      /// ```
-     pub fn parse(bytes: &[u8]) -> Option<MouseReport> {
+     pub fn parse(bytes: &[u8]) -> Option<BootReport> {
 -        if bytes.len() < MINIMUM_REPORT_BYTES {
 +        if bytes.len() < 2 {
              return None;
          }
-         Some(MouseReport {
+         Some(BootReport {

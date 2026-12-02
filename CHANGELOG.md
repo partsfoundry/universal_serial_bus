@@ -59,8 +59,8 @@ sentence beside it.
   report and the request.
 - The `boot_mouse` class module: `find_boot_mouse` matches a boot mouse's interrupt
   `IN` endpoint on `ConfigurationWalk`, `BootMouseError` wraps a `DescriptorError` for a refused
-  configuration, and `MouseReport` reads the buttons and the X and Y moves of a boot report. Its
-  tests read QEMU's `usb-mouse` configuration and reports, captured from a Linux guest.
+  configuration, and `boot_mouse::BootReport` reads the buttons and the X and Y moves of a boot
+  report. Its tests read QEMU's `usb-mouse` configuration and reports, captured from a Linux guest.
 - The `mass_storage` class module: `find_mass_storage` matches a bulk-only interface's
   two bulk endpoints on `ConfigurationWalk` and reports its command set, and `MassStorageError`
   wraps a `DescriptorError` for a refused configuration. `bulk_only_reset` and

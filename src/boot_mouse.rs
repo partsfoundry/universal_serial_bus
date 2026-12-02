@@ -3,7 +3,7 @@
 //!
 //! A boot mouse is an interface of class 3 (human interface device), subclass 1 (boot) and
 //! protocol 2 (mouse). [`find_boot_mouse`] matches the interface on the chapter 9
-//! [`ConfigurationWalk`], and [`MouseReport`] reads what it sends. The two class requests a host
+//! [`ConfigurationWalk`], and [`BootReport`] reads what it sends. The two class requests a host
 //! sends a boot mouse are the ones a boot keyboard takes, so this module does not build them again:
 //! [`set_boot_protocol`] and [`set_idle_forever`] in [`boot_keyboard`](crate::boot_keyboard) build
 //! them for any boot interface.
@@ -12,7 +12,7 @@
 //! then the X and Y displacements since the last report, each a signed byte. Bits 0, 1 and 2 of
 //! byte 0 are buttons 1, 2 and 3; bits 3 to 7 and every byte after byte 2 are the device's own.
 //! Most mice put a wheel in byte 3, and a mouse that has more than three buttons reports the
-//! others in bits 3 and up, but the boot protocol promises neither, so [`MouseReport`] reads the
+//! others in bits 3 and up, but the boot protocol promises neither, so [`BootReport`] reads the
 //! three bytes the protocol promises and leaves the rest of the buffer to the caller. Unlike a
 //! keyboard's report, which holds a state, a mouse report holds a motion: two reports in a row
 //! that both say "five to the right" mean ten.
@@ -236,9 +236,9 @@ pub fn find_boot_mouse(configuration: &[u8]) -> Result<BootMouse, BootMouseError
 }
 
 /// **One boot mouse report**: the buttons held, and how far the mouse moved since the last report
-/// (HID 1.11 Appendix B.2). Only [`MouseReport::parse`] builds one.
+/// (HID 1.11 Appendix B.2). Only [`BootReport::parse`] builds one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct MouseReport {
+pub struct BootReport {
     /// Byte 0.
     buttons: u8,
     /// Byte 1, as a signed byte.
@@ -247,7 +247,7 @@ pub struct MouseReport {
     y: i8,
 }
 
-impl MouseReport {
+impl BootReport {
     /// Parse a report. `None` for fewer than [`MINIMUM_REPORT_BYTES`] bytes. A longer buffer is
     /// accepted and its tail, the device's own bytes, is not read: a caller that knows its
     /// device reads the wheel from byte 3 itself.
@@ -261,25 +261,25 @@ impl MouseReport {
     /// Two reports QEMU's `usb-mouse` sent a Linux guest: a move five to the right and three up,
     /// then the primary button pressed with no move.
     /// ```
-    /// use universal_serial_bus_host::boot_mouse::{BUTTON_PRIMARY, MouseReport};
+    /// use universal_serial_bus_host::boot_mouse::{BUTTON_PRIMARY, BootReport};
     ///
     /// # fn main() {
     /// #     assert!(example().is_some());
     /// # }
     /// # fn example() -> Option<()> {
-    /// let moved = MouseReport::parse(&[0x00, 0x05, 0xfd, 0x00])?;
+    /// let moved = BootReport::parse(&[0x00, 0x05, 0xfd, 0x00])?;
     /// assert_eq!((moved.buttons(), moved.x(), moved.y()), (0, 5, -3));
-    /// let pressed = MouseReport::parse(&[0x01, 0x00, 0x00, 0x00])?;
+    /// let pressed = BootReport::parse(&[0x01, 0x00, 0x00, 0x00])?;
     /// assert!(pressed.is_pressed(BUTTON_PRIMARY));
-    /// assert_eq!(MouseReport::parse(&[0x01, 0x00]), None);
+    /// assert_eq!(BootReport::parse(&[0x01, 0x00]), None);
     /// # Some(())
     /// # }
     /// ```
-    pub fn parse(bytes: &[u8]) -> Option<MouseReport> {
+    pub fn parse(bytes: &[u8]) -> Option<BootReport> {
         if bytes.len() < MINIMUM_REPORT_BYTES {
             return None;
         }
-        Some(MouseReport {
+        Some(BootReport {
             buttons: bytes[0],
             x: i8::from_le_bytes([bytes[1]]),
             y: i8::from_le_bytes([bytes[2]]),
@@ -293,9 +293,9 @@ impl MouseReport {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus_host::boot_mouse::MouseReport;
+    /// use universal_serial_bus_host::boot_mouse::BootReport;
     ///
-    /// assert_eq!(MouseReport::parse(&[0x0a, 0, 0]).map(|r| r.buttons()), Some(0x0a));
+    /// assert_eq!(BootReport::parse(&[0x0a, 0, 0]).map(|r| r.buttons()), Some(0x0a));
     /// ```
     pub fn buttons(&self) -> u8 {
         self.buttons
@@ -307,9 +307,9 @@ impl MouseReport {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus_host::boot_mouse::{BUTTON_PRIMARY, BUTTON_SECONDARY, MouseReport};
+    /// use universal_serial_bus_host::boot_mouse::{BUTTON_PRIMARY, BUTTON_SECONDARY, BootReport};
     ///
-    /// let report = MouseReport::parse(&[0x02, 0, 0]);
+    /// let report = BootReport::parse(&[0x02, 0, 0]);
     /// assert_eq!(report.map(|r| r.is_pressed(BUTTON_SECONDARY)), Some(true));
     /// assert_eq!(report.map(|r| r.is_pressed(BUTTON_PRIMARY | BUTTON_SECONDARY)), Some(false));
     /// ```
@@ -324,9 +324,9 @@ impl MouseReport {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus_host::boot_mouse::MouseReport;
+    /// use universal_serial_bus_host::boot_mouse::BootReport;
     ///
-    /// assert_eq!(MouseReport::parse(&[0, 0x81, 0x7f]).map(|r| r.x()), Some(-127));
+    /// assert_eq!(BootReport::parse(&[0, 0x81, 0x7f]).map(|r| r.x()), Some(-127));
     /// ```
     pub fn x(&self) -> i8 {
         self.x
@@ -338,9 +338,9 @@ impl MouseReport {
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus_host::boot_mouse::MouseReport;
+    /// use universal_serial_bus_host::boot_mouse::BootReport;
     ///
-    /// assert_eq!(MouseReport::parse(&[0, 0x81, 0x7f]).map(|r| r.y()), Some(127));
+    /// assert_eq!(BootReport::parse(&[0, 0x81, 0x7f]).map(|r| r.y()), Some(127));
     /// ```
     pub fn y(&self) -> i8 {
         self.y
@@ -571,7 +571,7 @@ mod tests {
     fn qemus_reports_read_as_what_was_done() {
         let read: std::vec::Vec<(u8, i8, i8)> = QEMU_USB_MOUSE_REPORTS
             .iter()
-            .map(|bytes| MouseReport::parse(bytes).unwrap())
+            .map(|bytes| BootReport::parse(bytes).unwrap())
             .map(|r| (r.buttons(), r.x(), r.y()))
             .collect();
         assert_eq!(
@@ -591,21 +591,21 @@ mod tests {
 
     #[test]
     fn a_report_is_three_bytes_or_more() {
-        assert_eq!(MouseReport::parse(&[]), None);
-        assert_eq!(MouseReport::parse(&[1, 2]), None);
+        assert_eq!(BootReport::parse(&[]), None);
+        assert_eq!(BootReport::parse(&[1, 2]), None);
         assert_eq!(
-            MouseReport::parse(&[1, 2, 3]).map(|r| (r.buttons(), r.x(), r.y())),
+            BootReport::parse(&[1, 2, 3]).map(|r| (r.buttons(), r.x(), r.y())),
             Some((1, 2, 3))
         );
         assert_eq!(
-            MouseReport::parse(&[0x07, 0x80, 0xff, 0x01, 0x02]).map(|r| (r.x(), r.y())),
+            BootReport::parse(&[0x07, 0x80, 0xff, 0x01, 0x02]).map(|r| (r.x(), r.y())),
             Some((-128, -1))
         );
     }
 
     #[test]
     fn a_button_is_pressed_only_when_every_bit_of_its_mask_is_set() {
-        let report = MouseReport::parse(&[BUTTON_PRIMARY | BUTTON_TERTIARY, 0, 0]).unwrap();
+        let report = BootReport::parse(&[BUTTON_PRIMARY | BUTTON_TERTIARY, 0, 0]).unwrap();
         assert!(report.is_pressed(BUTTON_PRIMARY));
         assert!(report.is_pressed(BUTTON_TERTIARY));
         assert!(report.is_pressed(BUTTON_PRIMARY | BUTTON_TERTIARY));
@@ -621,7 +621,7 @@ mod tests {
 
 #[cfg(kani)]
 mod verification {
-    use super::{MINIMUM_REPORT_BYTES, MouseReport, find_boot_mouse};
+    use super::{BootReport, MINIMUM_REPORT_BYTES, find_boot_mouse};
 
     /// Falsification: replayable `falsifications/boot_mouse.verification.the_boot_mouse_match_is_total_and_accepts_only_an_interrupt_in.patch`
     /// **The boot mouse match never panics, and anything it accepts is a real interrupt `IN`
@@ -657,7 +657,7 @@ mod verification {
         let bytes: [u8; 8] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= bytes.len());
-        let parsed = MouseReport::parse(&bytes[..len]);
+        let parsed = BootReport::parse(&bytes[..len]);
         assert!(
             parsed.is_some() == (len >= MINIMUM_REPORT_BYTES),
             "exactly three or more"
