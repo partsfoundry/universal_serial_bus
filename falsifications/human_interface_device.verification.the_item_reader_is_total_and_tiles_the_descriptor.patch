@@ -7,7 +7,7 @@ Expected to fail: the harness's `"a short item's sizes"` assertion. Kani 0.68.0 
 its placeholder for a message it cannot format, at the line of that assertion.
 
 diff --git a/src/human_interface_device.rs b/src/human_interface_device.rs
-index 48d4e73..d95813b 100644
+index 644e9a4..d7d97ba 100644
 --- a/src/human_interface_device.rs
 +++ b/src/human_interface_device.rs
 @@ -665,7 +665,7 @@ impl<'a> Iterator for Items<'a> {

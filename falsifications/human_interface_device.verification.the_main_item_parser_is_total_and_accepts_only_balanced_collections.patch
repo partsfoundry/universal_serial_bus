@@ -8,7 +8,7 @@ assertion. Kani 0.68.0 describes it with its placeholder for a message it cannot
 line of that assertion.
 
 diff --git a/src/human_interface_device.rs b/src/human_interface_device.rs
-index 48d4e73..cbe4aec 100644
+index 644e9a4..e65dced 100644
 --- a/src/human_interface_device.rs
 +++ b/src/human_interface_device.rs
 @@ -1249,7 +1249,7 @@ impl<'a> MainItems<'a> {

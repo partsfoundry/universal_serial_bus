@@ -7,7 +7,7 @@ Expected to fail: the harness's `"the model's refusal"` assertion. Kani 0.68.0 d
 placeholder for a message it cannot format, at the line of that assertion.
 
 diff --git a/src/human_interface_device.rs b/src/human_interface_device.rs
-index 48d4e73..7b33eb1 100644
+index 644e9a4..fde6a95 100644
 --- a/src/human_interface_device.rs
 +++ b/src/human_interface_device.rs
 @@ -1015,7 +1015,8 @@ impl Locals {
