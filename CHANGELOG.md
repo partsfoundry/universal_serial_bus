@@ -103,6 +103,11 @@ sentence beside it.
   refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the bitmap
   reader never past the port count and the match an interrupt `IN`. The configuration fuzz target
   reaches it too.
+- `hub::PortChange` is non-exhaustive, so a later release can add `C_PORT_L1` from the Link
+  Power Management addendum without breaking a caller, and `PortChange::ALL` is gone:
+  `PortStatus::changes` yields every change a port has set. Each change names its bit and its
+  clear selector, 16 to 20, rather than counting them from its place in the list. `StatusChange`
+  stays exhaustive, since a bitmap bit is the hub or a port and nothing else.
 
 ## BUGS
 
