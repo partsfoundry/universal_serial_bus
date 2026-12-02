@@ -108,7 +108,7 @@ sentence beside it.
   return. It refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the
   bitmap reader never past the port count and the match an interrupt `IN`.
 - The `hub` module brings a port up as well as reading it. `power_on_every_port` powers a hub's
-  ports. `PortConnection` (`new`, `changed`, `port`, `next_action`, `consume`, with `PortAction`,
+  ports. `PortConnection` (`new`, `after_status_change`, `port`, `next_action`, `consume`, with `PortAction`,
   `PortProgress` and `PortConnectionError`) debounces a connection, resets the port, and waits for
   the reset to end and the device to recover, clearing every change bit on the way. A host thus
   follows chapter 11's timing without writing it. The timing constants are

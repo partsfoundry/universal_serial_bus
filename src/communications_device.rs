@@ -1532,7 +1532,7 @@ mod verification {
                 "the data interface the union names"
             );
             assert!(
-                serial.notification & 0x80 != 0 && serial.notification & 0x0f != 0,
+                serial.notification_endpoint & 0x80 != 0 && serial.notification & 0x0f != 0,
                 "a notification endpoint IN, never endpoint zero"
             );
             assert!(
