@@ -23,10 +23,10 @@
 //!   (`hut1_5.pdf`, dated 2024-01-08), section 10, the Keyboard/Keypad page. A row's comment
 //!   gives the usage name without the page's `Keyboard` prefix.
 //! - Each number is the value of the `KEY_*` name that matches that usage name, read from
-//!   `include/uapi/linux/input-event-codes.h` at
-//!   `torvalds/linux@cbbddb6b08cc9900a87cccaa9b22bbe06aa4f50a` (GPL-2.0-only WITH
-//!   Linux-syscall-note). That header is an ABI: its numbers are the interface itself, and the
-//!   crate takes the numbers and the names, no text.
+//!   FreeBSD's `sys/dev/evdev/input-event-codes.h` at
+//!   `freebsd/freebsd-src@f5f924ebd30937ca3935e2ed65c434a75f05b5ef` (BSD-2-Clause). That header
+//!   is an Application Binary Interface (ABI): its numbers are the interface itself, the same
+//!   numbers every evdev system uses, and the crate takes the numbers and the names, no text.
 //!
 //! [`evdev_code`] states the matches the Usage Tables settle, the six things the sources leave
 //! open and how this crate chose them, and the four rows where Linux's own table differs.

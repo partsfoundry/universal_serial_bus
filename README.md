@@ -248,7 +248,7 @@ converse of the report proof, that every key which changed produces an event, ha
 proof.
 
 The usage table of `evdev_code` takes its usages and names from the USB Implementers Forum's
-HID Usage Tables 1.5 and its numbers from the `KEY_*` names of Linux's `input-event-codes.h`, an
+HID Usage Tables 1.5 and its numbers from the `KEY_*` names of FreeBSD's `input-event-codes.h`, an
 Application Binary Interface (ABI) header. It copies no driver text. A unit test compares the table
 with Linux's `hid_keyboard[]` as a cross-check only: the table agrees on 140 of its 144 rows. The
 test names the four that differ, and in each the Usage Tables' name decides. `evdev_code` lists six
