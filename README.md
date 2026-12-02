@@ -52,7 +52,8 @@ Each device class is a module of its own. There are six today:
 - `boot_keyboard`, a keyboard that speaks the Human Interface Device (HID) boot protocol. It finds
   the keyboard's interrupt endpoint, the direction `IN`, device to host, on the configuration walk
   (`find_boot_keyboard`), and refuses with its own error, `BootKeyboardError`. It builds the class
-  requests `SET_PROTOCOL` and `SET_IDLE`. It parses the eight-byte boot report and computes the
+  requests `SET_PROTOCOL` and `SET_IDLE`, and the `SET_REPORT` that sets the keyboard's five lights
+  (`set_lights`, with its one-byte report, `Lights`). It parses the eight-byte boot report and computes the
   difference of two reports as an iterator of press and release events in HID usages. `evdev_code`
   maps a usage to an evdev key code: the `KEY_*` numbers of the evdev input interface, as FreeBSD's
   `sys/dev/evdev/input-event-codes.h` lists them, for a keymap that already reads those.
@@ -196,7 +197,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## What is proven
 
-Thirty-two [Kani](https://github.com/model-checking/kani) harnesses: sixteen in
+Thirty-three [Kani](https://github.com/model-checking/kani) harnesses: seventeen in
 `src/verification.rs`, and each later module's in a `verification` module at the end of its own
 file. Each proof holds for every input up to the bound it names. Five are about the descriptors of
 chapter 9:
@@ -245,8 +246,8 @@ in the proof:
   suspended, only from address, and a device starts in attached. By induction, no sequence of
   events of any length reaches configured without passing through address.
 
-The other twenty-two are about the class modules. Two each are about the boot keyboard's match,
-the boot report and the boot mouse, four each about the hub and mass storage, five about any human
+The other twenty-three are about the class modules. Two each are about the boot keyboard's match,
+the boot report and the boot mouse, one about the keyboard's lights, four each about the hub and mass storage, five about any human
 interface device and three about a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
@@ -276,7 +277,7 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all thirty-two harnesses. On a Linux `x86_64` host that takes about 20
+crate's directory, runs all thirty-three harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
@@ -334,9 +335,11 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   no such endpoint for a later one, and a narrow endpoint for a wider one after it. A keyboard
   offered only at another alternate setting is not found (`BootKeyboardError::NoBootKeyboard`).
   The crate reports no second keyboard.
-- No key repeat: a boot keyboard reports state, not events, and typematic repeat is the host's job.
-- No lock state and no light-emitting diodes (LEDs): the crate reports the lock keys as key presses,
-  keeps no Caps Lock or Num Lock state and builds no request that sets a keyboard's LEDs.
+- No key repeat: a boot keyboard reports state, not events, and typematic repeat is the caller's
+  job, with the caller's timer.
+- No lock state: the crate reports the lock keys as key presses and keeps no Caps Lock or Num Lock
+  state. The caller keeps it, decides what it does to a key, and sends `set_lights` with a `Lights`
+  when it changes. The crate builds no `GET_REPORT`, so a caller cannot read the lights back.
 
 - Boot mouse only: `find_boot_mouse` finds a mouse by its interface triple (class 3, subclass 1,
   protocol 2) at alternate setting 0, as `find_boot_keyboard` finds a keyboard. A device with no
