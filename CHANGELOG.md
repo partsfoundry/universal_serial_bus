@@ -107,7 +107,7 @@ sentence beside it.
   `StatusChangeBitmapError` for the bitmap, so each entry point names only the refusals it can
   return. It refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the
   bitmap reader never past the port count and the match an interrupt `IN`.
-- Each port feature request USB 2.0 defines has its own function: `set_port_power`,
+- Each port feature request the crate builds has its own function: `set_port_power`,
   `set_port_reset`, `set_port_suspend`, `clear_port_power`, `clear_port_enable` and
   `clear_port_suspend`. `PortFeature`, `set_port_feature` and `clear_port_feature`, which could
   build a pair the specification does not define, are gone. `PortStatus` and `HubStatus` give their

@@ -1575,7 +1575,8 @@ pub enum PortProgress {
 /// changed as a reset ended and the debounce that followed never held still. After
 /// [`PortConnectionError::NotEnabled`] read while `PORT_RESET` still showed the port resetting,
 /// the hub may yet enable it. After any of the three, before the host resets another port, it
-/// disables this one with [`clear_port_enable`]. To try the port again, the host starts a new plan with [`PortConnection::new`].
+/// disables this one with [`clear_port_enable`]. To try the port again, the host starts a new plan
+/// with [`PortConnection::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PortConnectionError {

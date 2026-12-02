@@ -98,6 +98,32 @@ fn the_captured_configuration_finds_the_status_change_endpoint() {
 }
 
 #[test]
+fn the_other_port_feature_requests_carry_their_selectors() {
+    let cases: [(SetupPacket, &str); 4] = [
+        (clear_port_power(port(3)), "23 01 0008 0003 0000"),
+        (clear_port_enable(port(3)), "23 01 0001 0003 0000"),
+        (set_port_suspend(port(3)), "23 03 0002 0003 0000"),
+        (clear_port_suspend(port(3)), "23 01 0002 0003 0000"),
+    ];
+    for (packet, line) in cases {
+        assert_eq!(packet.to_le_bytes(), usbmon_setup(line), "{line}");
+    }
+}
+
+#[test]
+fn the_raw_words_are_the_words_the_hub_sent() {
+    let status = PortStatus::parse(&[0x03, 0x01, 0x12, 0x00]).unwrap();
+    assert_eq!(
+        (status.status_word(), status.change_word()),
+        (0x0103, 0x0012)
+    );
+    let hub = HubStatus::parse(&[0x01, 0x00, 0x02, 0x00]).unwrap();
+    assert_eq!((hub.status_word(), hub.change_word()), (1, 2));
+    let hub = HubStatus::parse(&[0x02, 0x00, 0x01, 0x00]).unwrap();
+    assert_eq!((hub.status_word(), hub.change_word()), (2, 1));
+}
+
+#[test]
 fn the_requests_match_the_captured_setup_packets() {
     let cases: [(SetupPacket, &str); 7] = [
         (get_hub_descriptor(15), "a0 06 2900 0000 000f"),
