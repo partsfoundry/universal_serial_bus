@@ -167,8 +167,8 @@ status:
 ```rust
 use core::num::NonZeroU8;
 use universal_serial_bus_host::hub::{
-    HubDescriptor, PortChange, PortFeature, PortStatus, StatusChange, clear_port_change,
-    get_port_status, set_port_feature,
+    HubDescriptor, PortChange, PortStatus, StatusChange, clear_port_change, get_port_status,
+    set_port_reset,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -189,7 +189,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Acknowledge the change, then reset the port so the device answers at address 0.
     // `PortConnection::after_status_change(port)` carries out these steps, with the debounce and the waits.
     let _acknowledge = clear_port_change(port, PortChange::Connection);
-    let _reset = set_port_feature(port, PortFeature::Reset);
+    let _reset = set_port_reset(port);
     Ok(())
 }
 ```

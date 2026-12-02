@@ -102,10 +102,7 @@ fn the_requests_match_the_captured_setup_packets() {
     let cases: [(SetupPacket, &str); 7] = [
         (get_hub_descriptor(15), "a0 06 2900 0000 000f"),
         (get_hub_status(), "a0 00 0000 0000 0004"),
-        (
-            set_port_feature(port(3), PortFeature::Reset),
-            "23 03 0004 0003 0000",
-        ),
+        (set_port_reset(port(3)), "23 03 0004 0003 0000"),
         (
             clear_port_change(port(3), PortChange::Connection),
             "23 01 0010 0003 0000",
@@ -125,7 +122,7 @@ fn the_requests_match_the_captured_setup_packets() {
     }
     for number in 1..=8 {
         assert_eq!(
-            set_port_feature(port(number), PortFeature::Power).to_le_bytes(),
+            set_port_power(port(number)).to_le_bytes(),
             usbmon_setup(&std::format!("23 03 0008 {number:04x} 0000"))
         );
         assert_eq!(
@@ -139,19 +136,19 @@ fn the_requests_match_the_captured_setup_packets() {
 fn the_requests_qemu_was_not_sent_follow_the_tables() {
     let two = port(2);
     assert_eq!(
-        clear_port_feature(two, PortFeature::Enable).to_le_bytes(),
+        clear_port_enable(two).to_le_bytes(),
         [0x23, 1, 1, 0, 2, 0, 0, 0]
     );
     assert_eq!(
-        set_port_feature(two, PortFeature::Suspend).to_le_bytes(),
+        set_port_suspend(two).to_le_bytes(),
         [0x23, 3, 2, 0, 2, 0, 0, 0]
     );
     assert_eq!(
-        clear_port_feature(two, PortFeature::Suspend).to_le_bytes(),
+        clear_port_suspend(two).to_le_bytes(),
         [0x23, 1, 2, 0, 2, 0, 0, 0]
     );
     assert_eq!(
-        clear_port_feature(two, PortFeature::Power).to_le_bytes(),
+        clear_port_power(two).to_le_bytes(),
         [0x23, 1, 8, 0, 2, 0, 0, 0]
     );
     assert_eq!(
@@ -774,10 +771,7 @@ fn power_on_sets_port_power_on_every_port_in_order() {
     let requests: Vec<SetupPacket> = power_on_every_port(&hub).collect();
     assert_eq!(requests.len(), 4);
     for (n, request) in requests.iter().enumerate() {
-        assert_eq!(
-            *request,
-            set_port_feature(port(n as u8 + 1), PortFeature::Power)
-        );
+        assert_eq!(*request, set_port_power(port(n as u8 + 1)));
     }
 }
 
