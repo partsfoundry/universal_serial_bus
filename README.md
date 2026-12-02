@@ -90,7 +90,8 @@ Each device class is a module of its own. There are six today:
   builds the request that fetches the report descriptor (`get_report_descriptor`) and reads the
   report descriptor one item at a time (`items`). `main_items` parses it into its main items: each
   field of a report with the global and local state in effect at it (`ReportField`), and the
-  collections around them. Refusals are `ReportDescriptorError`.
+  collections around them. A field's `usages` reads its usages in item order, and expands each
+  range only as far as the caller reads. Refusals are `ReportDescriptorError`.
 - `communications_device`, a serial port on the communications device class (CDC) abstract
   control model (ACM), such as a microcontroller's console. `find_abstract_control_model` finds its
   communications and data interfaces and their three endpoints, and refuses with
@@ -195,7 +196,7 @@ fn main() -> Result<(), HubError> {
 
 ## What is proven
 
-Twenty-nine [Kani](https://github.com/model-checking/kani) harnesses: sixteen in
+Thirty-two [Kani](https://github.com/model-checking/kani) harnesses: sixteen in
 `src/verification.rs`, and each later module's in a `verification` module at the end of its own
 file. Each proof holds for every input up to the bound it names. Five are about the descriptors of
 chapter 9:
@@ -244,9 +245,9 @@ in the proof:
   suspended, only from address, and a device starts in attached. By induction, no sequence of
   events of any length reaches configured without passing through address.
 
-The other nineteen are about the class modules: two each about the boot keyboard's match, the
-boot report and the boot mouse, four about the hub, and three each about mass storage, any human
-interface device and a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
+The other twenty-two are about the class modules. Two each are about the boot keyboard's match,
+the boot report and the boot mouse, four each about the hub and mass storage, five about any human
+interface device and three about a serial port. [docs/class-module-proofs.md](docs/class-module-proofs.md) lists them.
 
 Two things lie outside the proofs. A configuration longer than 25 bytes in any shape but the fixed
 one is what a real composite device sends; unit tests and a fuzz target in `fuzz/` reach those. The
@@ -275,7 +276,7 @@ Run `rustup target add` once, before the first bare-metal build. Without it, tha
 ### Running the proofs
 
 The proofs need [Kani](https://github.com/model-checking/kani) 0.68.0. Then `cargo kani`, from the
-crate's directory, runs all twenty-nine harnesses. On a Linux `x86_64` host that takes about 20
+crate's directory, runs all thirty-two harnesses. On a Linux `x86_64` host that takes about 20
 minutes and peaks near 3 gigabytes of memory. [docs/running-the-proofs.md](docs/running-the-proofs.md)
 says how to install Kani, run one harness, read the warnings of a passing run and replay a
 falsification patch.
@@ -347,8 +348,9 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
 - Report layouts, not report values: `main_items` gives each field's size, count, usages and
   limits in order, and leaves it to the caller to add up the bit offsets within each report and to
   read values out of a report. It refuses a `Delimiter`, which offers alternative usages, and a
-  long item. It bounds what the specification leaves open: 32 usages before one main item, 16
-  nested collections and 4 pushed global states.
+  long item. It bounds what the specification leaves open: 16 nested collections and 4 pushed
+  global states. A field may carry any number of usages. A usage range must name its minimum
+  first, end no lower than it starts and stay on one usage page; the parser refuses any other.
 - A serial port only: `find_abstract_control_model` takes class 2, subclass 2 and protocols 0 to
   6, with the header functional descriptor first and the data interface after the communications
   interface. It refuses network functions and vendor serial chips. Of the notifications, it reads

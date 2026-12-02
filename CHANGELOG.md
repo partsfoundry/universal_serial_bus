@@ -112,6 +112,26 @@ sentence beside it.
   OpenBSD, except the debounce limit of ten intervals, which is the crate's own. A
   fourth harness proves each step of the plan total and in bounds. The configuration fuzz target
   reaches it too.
+- `ReportField::usages` yields every usage of a field in item order, as a `Usages` iterator that
+  expands each `Usage Minimum` to `Usage Maximum` range as the caller reads it. A field may mix
+  single usages and ranges and carry any number of either. `ReportField<'a>` and `MainItem<'a>`
+  borrow the descriptor for it. `usage_minimum`, `usage_maximum`, `MAXIMUM_USAGES` and
+  `ReportDescriptorError::TooManyUsages` are gone. The parser refuses a maximum with no minimum
+  (`UsageMaximumWithoutMinimum`) and a minimum with no maximum (`UsageMinimumWithoutMaximum`).
+  It also refuses a maximum below its minimum (`UsageMaximumBelowMinimum`), which it accepted
+  before, and a range across two usage pages (`UsageRangeAcrossPages`).
+- `CommandBlockWrapper::new` refuses an empty command block, or one past 16 bytes, as a
+  `CommandBlockError`, and takes its logical unit as a `LogicalUnit`, a number from 0 to 15.
+  `maximum_logical_unit` answers a `LogicalUnit`, or a `MaximumLogicalUnitError` that names a reply
+  of the wrong length or a number above 15. Each answered `None` for several causes before.
+- `set_control_line_state` takes `ControlLines`, which names data terminal ready and request to
+  send, in place of two bare flags.
+- `human_interface_device::Item` is non-exhaustive, as every other public struct is.
+- `hub::PortChange` is non-exhaustive, so a later release can add `C_PORT_L1` from the Link
+  Power Management addendum without breaking a caller, and `PortChange::ALL` is gone:
+  `PortStatus::changes` yields every change a port has set. Each change names its bit and its
+  clear selector, 16 to 20, rather than counting them from its place in the list. `StatusChange`
+  stays exhaustive, since a bitmap bit is the hub or a port and nothing else.
 
 ## BUGS
 

@@ -1,0 +1,22 @@
+Falsifies `universal_serial_bus_host::human_interface_device::verification::a_broken_usage_range_is_refused_where_it_breaks`.
+
+The defect: the parser no longer compares a `Usage Maximum` with its `Usage Minimum`, and accepts a
+range whose maximum is below its minimum, counting it as most of the page.
+
+Expected to fail: the harness's `"the model's refusal"` assertion. Kani 0.68.0 describes it with its
+placeholder for a message it cannot format, at the line of that assertion.
+
+diff --git a/src/human_interface_device.rs b/src/human_interface_device.rs
+index 1192c94..ed1ab43 100644
+--- a/src/human_interface_device.rs
++++ b/src/human_interface_device.rs
+@@ -1022,7 +1022,8 @@ impl Locals {
+         }
+         let (low, high) = (minimum.value as u16, maximum.value as u16);
+         let below = ReportDescriptorError::UsageMaximumBelowMinimum { offset };
+-        let span = high.checked_sub(low).ok_or(below)?;
++        let _ = below;
++        let span = high.wrapping_sub(low);
+         // Saturating, so no descriptor, however long, can overflow the count.
+         self.usage_count = self.usage_count.saturating_add(u64::from(span) + 1);
+         Ok(())

@@ -4,3 +4,4 @@
 # refused too, so this list can only shrink by a diff that says why.
 src/descriptor.rs:690 # the walk has already returned when the position equals the total, so > and >= agree
 src/hub.rs:99 # the mask is 1 << 0, and 1 >> 0 is the same 1
+src/communications_device.rs:567 # bit 0 and bit 1 never overlap, so | and ^ build the same word

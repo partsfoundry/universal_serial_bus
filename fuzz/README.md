@@ -43,6 +43,7 @@ difference agree.
 A human interface device's report descriptor is a byte string the device chose, and the host
 parses it before it reads a single report. The target hands one string to the item reader and to
 the main item parser. It holds that the items tile the string, each starting where the last
-ended, and that a parse without a refusal closes every collection it opens and keeps within its
-bounds on nesting and usages. The Kani harnesses prove the same up to 8 bytes; a real descriptor
-is 50 bytes to a few kilobytes long, which is what the fuzzer adds.
+ended, that a parse without a refusal closes every collection it opens and keeps within its bound
+on nesting, and that each field's usages count what they yield and `nth` lands where single steps
+do. The Kani harnesses prove the same up to 8 bytes; a real descriptor is 50 bytes to a few
+kilobytes long, which is what the fuzzer adds.

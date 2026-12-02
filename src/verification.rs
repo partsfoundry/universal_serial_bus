@@ -735,7 +735,7 @@ fn any_phase() -> Phase {
         _ => {
             let polls: u16 = kani::any();
             kani::assume(
-                polls >= 1 && polls <= RESET_TIMEOUT_MILLISECONDS / RESET_POLL_MILLISECONDS,
+                (1..=RESET_TIMEOUT_MILLISECONDS / RESET_POLL_MILLISECONDS).contains(&polls),
             );
             Phase::Resetting {
                 elapsed: polls * RESET_POLL_MILLISECONDS,
@@ -771,7 +771,7 @@ fn stage_in_bounds(stage: Stage) -> bool {
         } => {
             pending != 0
                 && pending & !0x1f == 0
-                && PortChange::ALL
+                && PortChange::DEFINED
                     .iter()
                     .enumerate()
                     .all(|(bit, &change)| pending & (1 << bit) == 0 || status.has_changed(change))

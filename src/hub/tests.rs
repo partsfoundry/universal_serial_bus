@@ -279,7 +279,7 @@ fn each_port_status_bit_reads_alone() {
             .speed(),
         Some(Speed::Low)
     );
-    for change in PortChange::ALL {
+    for change in PortChange::DEFINED {
         let bits = change.bit().to_le_bytes();
         let status = PortStatus::parse(&[0, 0, bits[0], bits[1]]).unwrap();
         assert_eq!(status.changes().collect::<Vec<_>>(), [change]);
@@ -791,7 +791,10 @@ fn a_change_within_the_interval_restarts_it() {
     let mut plan = PortConnection::new(port(1));
     let mut reads = 0;
     let mut waited = 0u32;
+    let mut steps = 0;
     let ended = loop {
+        steps += 1;
+        assert!(steps < 1000, "the plan never reset the port");
         let reply: &[u8] = match plan.next_action() {
             PortAction::Wait { milliseconds } => {
                 waited += u32::from(milliseconds);
@@ -972,7 +975,10 @@ fn a_device_replugged_during_the_reset_is_debounced_again() {
     let mut resets = 0;
     let mut reads_since_reset = 0;
     let mut waited = 0u32;
+    let mut steps = 0;
     let ended = loop {
+        steps += 1;
+        assert!(steps < 1000, "the plan never ended");
         let reply: &[u8] = match plan.next_action() {
             PortAction::Wait { milliseconds } => {
                 waited += u32::from(milliseconds);
