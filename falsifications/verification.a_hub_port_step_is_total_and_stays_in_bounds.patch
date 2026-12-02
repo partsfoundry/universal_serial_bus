@@ -5,13 +5,13 @@ The defect: the plan gives up on a reset only after its time passes the timeout 
 Expected to fail: the harness's `assert!(stage_in_bounds(next.stage), "the next stage is in bounds")`.
 
 diff --git a/src/hub.rs b/src/hub.rs
-index 2971d40..569ff83 100644
+index eb9e981..88defe5 100644
 --- a/src/hub.rs
 +++ b/src/hub.rs
-@@ -1662,7 +1662,7 @@ fn decide(
+@@ -1688,7 +1688,7 @@ fn decide(
+                     (true, Some(speed)) => next(Stage::Recover { speed }),
+                     _ => Err(PortConnectionError::NotEnabled),
                  }
-             } else if !status.is_resetting() && status.has_changed(PortChange::Reset) {
-                 Err(PortConnectionError::NotEnabled)
 -            } else if elapsed >= RESET_TIMEOUT_MILLISECONDS {
 +            } else if elapsed > RESET_TIMEOUT_MILLISECONDS {
                  Err(PortConnectionError::ResetTimedOut)

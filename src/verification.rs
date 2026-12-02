@@ -716,9 +716,9 @@ fn the_hub_match_is_total_and_accepts_only_an_interrupt_in() {
     kani::cover!(found.is_ok());
 }
 
-/// A phase whose counters hold what the plan's own steps can give them: a debounce's time is a
-/// whole number of debounce intervals no longer than its timeout; a reset's time is a whole
-/// number of polls from one poll to its timeout.
+/// A phase whose counters hold what the plan's own steps can give them. A debounce's time is a
+/// whole number of debounce intervals no longer than its timeout. A reset's time is a whole
+/// number of polls, from one poll to its timeout.
 fn any_phase() -> Phase {
     match kani::any::<u8>() % 3 {
         0 => Phase::Changed,
@@ -748,9 +748,13 @@ fn any_phase() -> Phase {
 fn phase_in_bounds(phase: Phase) -> bool {
     match phase {
         Phase::Changed => true,
-        Phase::Debounce { elapsed, .. } => elapsed <= DEBOUNCE_TIMEOUT_MILLISECONDS,
+        Phase::Debounce { elapsed, .. } => {
+            elapsed <= DEBOUNCE_TIMEOUT_MILLISECONDS
+                && elapsed % CONNECTION_DEBOUNCE_MILLISECONDS == 0
+        }
         Phase::Resetting { elapsed } => {
             (RESET_POLL_MILLISECONDS..=RESET_TIMEOUT_MILLISECONDS).contains(&elapsed)
+                && elapsed % RESET_POLL_MILLISECONDS == 0
         }
     }
 }
@@ -779,13 +783,14 @@ fn stage_in_bounds(stage: Stage) -> bool {
 
 /// Falsification: replayable `falsifications/verification.a_hub_port_step_is_total_and_stays_in_bounds.patch`
 /// **One step of the hub port plan never panics and keeps the plan in bounds**, from every stage
-/// the plan can stand in and for every reply of up to four bytes the solver can choose: the
-/// counters never overflow and never pass their timeouts, a change bit is cleared only when the
-/// port reported it, every request goes to the plan's own port, every wait is at least a
-/// millisecond, and the port is reset only after a status read showed a device connected to a
-/// powered port. By induction from [`PortConnection::new`] and [`PortConnection::changed`], whose
-/// stages are in bounds, every run of the plan stays in bounds and ends: the debounce and the
-/// reset each end at their timeout.
+/// the plan can stand in and for every reply of up to four bytes the solver can choose. The
+/// counters never overflow, never pass their timeouts and stay whole multiples of their step. A
+/// change bit is cleared only when the port reported it, and every request goes to the plan's own
+/// port. Every wait is at least a millisecond. The port is reset only after a status read showed
+/// a device connected to a powered port. [`PortConnection::new`] and [`PortConnection::changed`]
+/// start in bounds, so by induction every run of the plan stays in bounds. The harness does not
+/// prove that a run ends: a hub that reports a new connection during each reset keeps the plan
+/// going, as it should.
 ///
 /// **The unwind bound of 7** covers the walks over the five change bits in `stage_in_bounds`,
 /// plus the call that ends each; one step of the plan runs no loop. Kani checks the bound.

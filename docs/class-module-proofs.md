@@ -37,9 +37,11 @@ Four are about the hub:
   zero with room for a bitmap.
 - `a_hub_port_step_is_total_and_stays_in_bounds`: from every stage the port plan can stand in, and
   for every reply of up to 4 bytes, one step of `PortConnection` never panics. Its debounce and
-  reset times never pass their timeouts, it clears a change bit only when the port reported it,
-  every request goes to its own port, and it resets a port only after a status read showed a
-  device connected to a powered port. By induction every run of the plan stays in bounds and ends.
+  reset times never pass their timeouts and stay whole multiples of their step. It clears a change
+  bit only when the port reported it, and every request goes to its own port. It resets a port
+  only after a status read showed a device connected to a powered port. By induction every run of
+  the plan stays in bounds. The harness does not prove that a run ends, since a hub may report a
+  new connection during each reset.
 
 Two are about the boot mouse, in `src/boot_mouse.rs`:
 

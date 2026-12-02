@@ -70,9 +70,9 @@ Each device class is a module of its own. There are six today:
   status change bitmap the hub's interrupt endpoint sends as an iterator of the hub and the ports
   that changed. `find_hub` finds that endpoint on the configuration walk. `power_on_every_port`
   powers the ports, and `PortConnection` brings one port from a connection to a device the host
-  can enumerate at address 0: it debounces the connection, resets the port, waits for the reset to
-  end and for the device to recover, and clears every change bit on the way, as a plan of requests
-  and waits the host carries out. Its refusals are `HubError` and `PortConnectionError`. It refuses
+  can enumerate at address 0. It debounces the connection, resets the port, and waits for the
+  reset to end and for the device to recover. It clears every change bit on the way, and gives
+  the host a plan of requests and waits to carry out. Its refusals are `HubError` and `PortConnectionError`. It refuses
   the USB 3 hub descriptor, and names the transaction translator fields a high-speed hub carries
   without driving the translator.
 - `mass_storage`, a storage device on the bulk-only transport. It finds the interface's bulk `IN`
@@ -317,8 +317,10 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   transaction translator request and selects no alternate setting, so a hub with a translator per
   port runs with one shared translator. It reads no `PortPwrCtrlMask`, builds neither the port test
   nor the port indicator request, and leaves power budgeting to the host. `PortConnection` clears
-  an over-current change and reports it, and does not power the port again; it suspends and
-  resumes no port. The specification sets no limit on the debounce or the reset, so the plan's
+  every change bit it reads, but reports a change other than a connection change only when no
+  connection change came with it, and only in `PortProgress::Unchanged`. A change that comes
+  during a debounce or a reset, such as an over-current, is cleared and not reported. It does not
+  power a port again, and it suspends and resumes no port. The specification sets no limit on the debounce or the reset, so the plan's
   limits are its own: ten debounce intervals, and the ten 50 millisecond reads OpenBSD's
   `usbd_reset_port` gives a reset.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,

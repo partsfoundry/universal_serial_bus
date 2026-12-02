@@ -12,9 +12,9 @@
 //! A device found behind a port is enumerated the way any device is: after the port is reset and
 //! enabled, the device answers at address 0, and the host follows the plan of
 //! [`crate::enumeration`] at the speed [`PortStatus::speed`] names. This module holds only what
-//! chapter 11 adds, including the timing that brings a port to that point: [`power_on_every_port`]
-//! powers the ports, and [`PortConnection`] takes one port from a connection through the debounce,
-//! the reset and the reset recovery, naming each request and each wait for the host to carry out.
+//! chapter 11 adds, including the timing that brings a port to that point. [`power_on_every_port`]
+//! powers the ports. [`PortConnection`] takes one port from a connection through the debounce, the
+//! reset and the reset recovery, and names each request and each wait for the host to carry out.
 //!
 //! Every byte this module parses came from a hub a stranger plugged in, so each parser checks the
 //! length before it reads and refuses with a [`HubError`] that names what was wrong. Bits the
@@ -1292,8 +1292,13 @@ pub const RESET_POLL_MILLISECONDS: u16 = 10;
 /// leaves room for a slow hub and a slow host.
 pub const RESET_TIMEOUT_MILLISECONDS: u16 = 500;
 /// **How long a device may take to recover from a reset** before the host sends it a request:
-/// 10 milliseconds, the reset recovery time `TRSTRCY` (USB 2.0 sections 7.1.7.5 and 9.2.6.2).
-pub const RESET_RECOVERY_MILLISECONDS: u16 = 10;
+/// 250 milliseconds, OpenBSD's `USB_PORT_RESET_RECOVERY` (`sys/dev/usb/usb.h`).
+///
+/// The specification asks for at least 10 milliseconds (`TRSTRCY`, USB 2.0 sections 7.1.7.5 and
+/// 9.2.6.2). OpenBSD keeps that value under `#if 0` and uses 250 to allow for devices that do not
+/// conform. That is the same branch of the header [`RESET_TIMEOUT_MILLISECONDS`] comes from.
+/// NetBSD and FreeBSD wait 20 milliseconds.
+pub const RESET_RECOVERY_MILLISECONDS: u16 = 250;
 
 /// **Power on every port of a hub**: `SetPortFeature(PORT_POWER)` for ports 1 to
 /// [`HubDescriptor::ports`], in order (USB 2.0 section 11.11). After the last, the host waits
@@ -1344,13 +1349,15 @@ pub enum PortProgress {
     /// Carry out the returned plan's [`PortConnection::next_action`].
     Continue(PortConnection),
     /// The port is reset and enabled and the reset recovery time has passed: a device at `speed`
-    /// answers at address 0, and the host enumerates it.
+    /// answers at address 0, and the host enumerates it. A plan started with
+    /// [`PortConnection::changed`] ends here only after a connection change, so a device the host
+    /// had on this port is gone and the host tears it down first.
     Enabled {
         /// The device's speed, as the port's status reports it.
         speed: Speed,
     },
     /// Nothing is plugged into the port, or the device was unplugged before its port was enabled.
-    /// Every change bit the port reported is cleared.
+    /// Every change bit the port reported is cleared. A device the host had on this port is gone.
     Empty,
     /// A status change that was not a connection change, such as the end of a suspend or an
     /// over-current: the change bits are cleared, and the device on the port, if any, keeps its
@@ -1360,6 +1367,12 @@ pub enum PortProgress {
 
 /// **Why a port could not be brought up.** A later release may add a refusal, so a `match` on
 /// it ends in a wildcard arm.
+///
+/// The plan clears each change bit it reads before it decides, so after any refusal but a
+/// refused first status reply, the hub does not name the port again for the changes it reported.
+/// After [`PortConnectionError::ResetTimedOut`] the hub may still be resetting the port and may
+/// set `C_PORT_RESET` later. To try the port again, the host starts a new plan with
+/// [`PortConnection::new`]; otherwise it leaves the port alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PortConnectionError {
@@ -1390,9 +1403,11 @@ impl core::fmt::Display for PortConnectionError {
         match self {
             Self::Status(refusal) => refusal.fmt(f),
             Self::NotPowered => f.write_str("the port has no power"),
-            Self::ConnectionUnstable => {
-                f.write_str("the connection did not hold still for 100 milliseconds in 1 second")
-            }
+            Self::ConnectionUnstable => write!(
+                f,
+                "the connection did not hold still for {CONNECTION_DEBOUNCE_MILLISECONDS} \
+                 milliseconds in {DEBOUNCE_TIMEOUT_MILLISECONDS} milliseconds"
+            ),
             Self::ResetTimedOut => f.write_str("the hub did not end the port's reset in time"),
             Self::NotEnabled => f.write_str("the reset ended with the port disabled"),
         }
@@ -1440,10 +1455,10 @@ pub(crate) enum Stage {
 }
 
 /// **One port of a hub, from a connection to a device the host can enumerate** (USB 2.0 sections
-/// 7.1.7.3, 7.1.7.5 and 11.24.2): read the port's status and clear every change bit it reports,
-/// wait for the connection to hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`], reset the port
-/// and wait for the hub to end the reset, check that the port is enabled, and wait the reset
-/// recovery time. It ends in [`PortProgress::Enabled`] with the device's speed, and the host then
+/// 7.1.7.3, 7.1.7.5 and 11.24.2). The plan reads the port's status and clears every change bit it
+/// reports. It waits for the connection to hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`],
+/// resets the port and waits for the hub to end the reset. Then it checks that the port is
+/// enabled and waits the reset recovery time. It ends in [`PortProgress::Enabled`] with the device's speed, and the host then
 /// enumerates the device at address 0 at that speed, routed to this port.
 ///
 /// It is pure computation: it builds each request and reads each reply, and the host carries the
@@ -1546,9 +1561,10 @@ impl PortConnection {
     ///
     /// # Errors
     ///
-    /// [`PortConnectionError::Status`] when a status reply is refused, and the other variants
-    /// when the port cannot be brought up: no power, a connection that does not hold still, a
-    /// reset that does not end, or one that ends with the port disabled.
+    /// [`PortConnectionError::Status`] when a status reply is refused. The other variants mean
+    /// the port cannot be brought up: no power, a connection that does not hold still, a reset
+    /// that does not end, or one that ends with the port disabled. [`PortConnectionError`] says
+    /// what state each leaves the port in.
     pub fn consume(self, reply: &[u8]) -> Result<PortProgress, PortConnectionError> {
         let port = self.port;
         let next = |stage| Ok(PortProgress::Continue(PortConnection { port, stage }));
@@ -1652,13 +1668,26 @@ fn decide(
         Phase::Resetting { elapsed } => {
             if !status.is_connected() {
                 Ok(PortProgress::Empty)
-            } else if !status.is_resetting() && status.is_enabled() {
-                match status.speed() {
-                    Some(speed) => next(Stage::Recover { speed }),
-                    None => Ok(PortProgress::Empty),
-                }
+            } else if connection_changed {
+                // A device was replugged during the reset: debounce the new connection, and reset
+                // the port again if it holds still.
+                decide(
+                    port,
+                    status,
+                    Phase::Debounce {
+                        elapsed: 0,
+                        connected: None,
+                    },
+                )
             } else if !status.is_resetting() && status.has_changed(PortChange::Reset) {
-                Err(PortConnectionError::NotEnabled)
+                // The hub sets C_PORT_RESET when the port leaves the Resetting state for Enabled
+                // (USB 2.0 section 11.24.2.7.2.5), so the plan waits for that bit, as OpenBSD's
+                // usbd_reset_port does. A hub that sets it with the port disabled has failed the
+                // reset.
+                match (status.is_enabled(), status.speed()) {
+                    (true, Some(speed)) => next(Stage::Recover { speed }),
+                    _ => Err(PortConnectionError::NotEnabled),
+                }
             } else if elapsed >= RESET_TIMEOUT_MILLISECONDS {
                 Err(PortConnectionError::ResetTimedOut)
             } else {
@@ -2441,7 +2470,7 @@ mod tests {
     }
 
     /// A full-speed keyboard plugged into a powered port: the connection change is cleared, the
-    /// connection holds still for 100 ms, one reset, the reset change cleared, then 10 ms of
+    /// connection holds still for 100 ms, one reset, the reset change cleared, then the reset
     /// recovery.
     #[test]
     fn a_steady_connection_is_debounced_reset_and_enabled() {
@@ -2495,16 +2524,17 @@ mod tests {
         assert_eq!(waited, 2 * u32::from(CONNECTION_DEBOUNCE_MILLISECONDS));
     }
 
-    /// The timings, each against its source: `TATTDB` (USB 2.0 section 7.1.7.3), ten debounce
-    /// intervals, the ten 50 millisecond reads of OpenBSD's `usbd_reset_port`, the shortest
-    /// `TDRST` (section 7.1.7.5) and `TRSTRCY` (section 7.1.7.5).
+    /// The timings, written out so that a change to one is a change to this test as well:
+    /// `TATTDB` (USB 2.0 section 7.1.7.3), ten debounce intervals, the ten 50 millisecond reads
+    /// of OpenBSD's `usbd_reset_port`, the shortest `TDRST` (section 7.1.7.5) and OpenBSD's
+    /// `USB_PORT_RESET_RECOVERY`.
     #[test]
     fn the_timings_are_those_their_sources_give() {
         assert_eq!(CONNECTION_DEBOUNCE_MILLISECONDS, 100);
         assert_eq!(DEBOUNCE_TIMEOUT_MILLISECONDS, 10 * 100);
         assert_eq!(RESET_TIMEOUT_MILLISECONDS, 10 * 50);
         assert_eq!(RESET_POLL_MILLISECONDS, 10);
-        assert_eq!(RESET_RECOVERY_MILLISECONDS, 10);
+        assert_eq!(RESET_RECOVERY_MILLISECONDS, 250);
     }
 
     #[test]
@@ -2527,6 +2557,7 @@ mod tests {
             PortProgress::Empty
         );
         assert_eq!(hub.resets, 0);
+        assert_eq!(hub.waited, u32::from(CONNECTION_DEBOUNCE_MILLISECONDS));
     }
 
     #[test]
@@ -2550,6 +2581,65 @@ mod tests {
             Err(PortConnectionError::ResetTimedOut)
         );
         assert_eq!(hub.resets, 1);
+    }
+
+    /// A port that reads enabled before the hub sets `C_PORT_RESET` is still being reset: the plan
+    /// waits for the bit, and gives up at the timeout if it never comes.
+    #[test]
+    fn an_enabled_port_without_its_reset_change_is_waited_on() {
+        let mut hub = FakePort::new(0x0101, 0x0001);
+        hub.after_reset = (0x0103, 0);
+        assert_eq!(
+            hub.run(PortConnection::new(port(1))),
+            Err(PortConnectionError::ResetTimedOut)
+        );
+        assert_eq!(hub.resets, 1);
+    }
+
+    /// A device replugged while the hub resets its port is a new connection: the plan clears the
+    /// change, debounces the connection again and resets the port a second time.
+    #[test]
+    fn a_device_replugged_during_the_reset_is_debounced_again() {
+        let mut plan = PortConnection::new(port(1));
+        let mut resets = 0;
+        let mut reads_since_reset = 0;
+        let mut waited = 0u32;
+        let ended = loop {
+            let reply: &[u8] = match plan.next_action() {
+                PortAction::Wait { milliseconds } => {
+                    waited += u32::from(milliseconds);
+                    &[]
+                }
+                PortAction::Request(packet) if packet.request == GET_STATUS => {
+                    reads_since_reset += 1;
+                    match (resets, reads_since_reset) {
+                        // Replugged during the first reset: connected, not enabled, changed.
+                        (1, 1) => &[0x01, 0x01, 0x01, 0],
+                        // The second reset ends with the port enabled.
+                        (2, _) => &[0x03, 0x01, 0x10, 0],
+                        _ => &[0x01, 0x01, 0, 0],
+                    }
+                }
+                PortAction::Request(packet) if packet.request == SET_FEATURE => {
+                    resets += 1;
+                    reads_since_reset = 0;
+                    &[]
+                }
+                PortAction::Request(_) => &[],
+            };
+            match plan.consume(reply).unwrap() {
+                PortProgress::Continue(next) => plan = next,
+                other => break other,
+            }
+        };
+        assert_eq!(ended, PortProgress::Enabled { speed: Speed::Full });
+        assert_eq!(resets, 2);
+        assert_eq!(
+            waited,
+            2 * u32::from(CONNECTION_DEBOUNCE_MILLISECONDS)
+                + 2 * u32::from(RESET_POLL_MILLISECONDS)
+                + u32::from(RESET_RECOVERY_MILLISECONDS)
+        );
     }
 
     /// A connection that changes on every read never holds still, and the plan gives up after its
