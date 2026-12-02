@@ -45,12 +45,6 @@ pub const REPORT_DESCRIPTOR: u8 = 0x22;
 /// with the interface as recipient.
 const GET_DESCRIPTOR: u8 = 6;
 
-/// How many explicit usages one main item may carry here. The specification sets no bound; this
-/// is this module's, so its state has a fixed size. A device that names more usages for one
-/// field than this is refused with [`ReportDescriptorError::TooManyUsages`] rather than read in
-/// part.
-pub const MAXIMUM_USAGES: usize = 32;
-
 /// How deep collections may nest here. The specification sets no bound; this is this module's,
 /// so its state has a fixed size.
 pub const MAXIMUM_COLLECTION_DEPTH: usize = 16;
@@ -434,10 +428,31 @@ pub enum ReportDescriptorError {
         /// Where the item starts.
         offset: usize,
     },
-    /// More than [`MAXIMUM_USAGES`] `Usage` items before one main item.
+    /// A `Usage Maximum` with no `Usage Minimum` waiting for it (HID 1.11 section 6.2.2.8 pairs
+    /// them, the minimum first).
     #[non_exhaustive]
-    TooManyUsages {
-        /// Where the usage past the bound starts.
+    UsageMaximumWithoutMinimum {
+        /// Where the maximum starts.
+        offset: usize,
+    },
+    /// A `Usage Minimum` that no `Usage Maximum` follows before the next `Usage`, `Usage Minimum`
+    /// or main item.
+    #[non_exhaustive]
+    UsageMinimumWithoutMaximum {
+        /// Where the minimum starts.
+        offset: usize,
+    },
+    /// A `Usage Maximum` below its `Usage Minimum`: a range that names no usage.
+    #[non_exhaustive]
+    UsageMaximumBelowMinimum {
+        /// Where the maximum starts.
+        offset: usize,
+    },
+    /// A range whose two ends are on different usage pages: a four-byte end carries its own page,
+    /// and a shorter one takes the `Usage Page` in effect at the main item.
+    #[non_exhaustive]
+    UsageRangeAcrossPages {
+        /// Where the range's maximum starts.
         offset: usize,
     },
     /// A `Collection` nested deeper than [`MAXIMUM_COLLECTION_DEPTH`].
@@ -487,9 +502,21 @@ impl core::fmt::Display for ReportDescriptorError {
             Self::InvalidReportId { offset } => {
                 write!(f, "the report id at byte {offset} is not between 1 and 255")
             }
-            Self::TooManyUsages { offset } => write!(
+            Self::UsageMaximumWithoutMinimum { offset } => write!(
                 f,
-                "the usage at byte {offset} is past the {MAXIMUM_USAGES} one main item may carry"
+                "the usage maximum at byte {offset} follows no usage minimum"
+            ),
+            Self::UsageMinimumWithoutMaximum { offset } => write!(
+                f,
+                "the usage minimum at byte {offset} has no usage maximum after it"
+            ),
+            Self::UsageMaximumBelowMinimum { offset } => write!(
+                f,
+                "the usage maximum at byte {offset} is below its usage minimum"
+            ),
+            Self::UsageRangeAcrossPages { offset } => write!(
+                f,
+                "the usage range ending at byte {offset} spans two usage pages"
             ),
             Self::CollectionTooDeep { offset } => write!(
                 f,
@@ -693,7 +720,7 @@ pub enum FieldKind {
 /// field, so a pattern on it ends in `..`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct ReportField {
+pub struct ReportField<'a> {
     /// Which main item it is.
     pub kind: FieldKind,
     /// The main item's data, [`FLAG_CONSTANT`], [`FLAG_VARIABLE`], [`FLAG_RELATIVE`] and the
@@ -720,21 +747,53 @@ pub struct ReportField {
     pub unit_exponent: i32,
     /// `Unit`, the system and the powers of each base unit, as section 6.2.2.7 encodes them.
     pub unit: u32,
-    /// The first usage of a `Usage Minimum` to `Usage Maximum` range, if the item had one.
-    pub usage_minimum: Option<Usage>,
-    /// The last usage of that range.
-    pub usage_maximum: Option<Usage>,
-    usages: [Usage; MAXIMUM_USAGES],
-    usage_count: u8,
+    /// The bytes of the descriptor from the first local item since the main item before this
+    /// one up to this one; [`ReportField::usages`] reads its usages from them.
+    local_items: &'a [u8],
+    /// The `Usage Page` in effect at the main item.
+    usage_page: u16,
+    /// How many usages [`ReportField::usages`] yields.
+    usage_count: u64,
 }
 
-impl ReportField {
-    /// The explicit usages, in the order the `Usage` items came: one per value for a variable
-    /// field, the values an array field may report for an array one.
-    pub fn usages(&self) -> &[Usage] {
-        self.usages
-            .get(..usize::from(self.usage_count))
-            .unwrap_or_default()
+impl<'a> ReportField<'a> {
+    /// **The field's usages, in the order its local items gave them** (HID 1.11 section
+    /// 6.2.2.8): each `Usage` as one, and each `Usage Minimum` to `Usage Maximum` range as every
+    /// usage from the first to the last. For a variable field, value `i` takes usage `i`; for an
+    /// array field, these are the usages a value may name.
+    ///
+    /// The iterator reads them from the descriptor as it goes, and expands no range in advance, so
+    /// its cost follows the usages read: `nth` steps past a whole range at once, and a range of
+    /// 65,536 usages costs nothing until it is read. The parser checked every range when it read
+    /// the field, so the iterator cannot fail.
+    ///
+    /// # Examples
+    ///
+    /// A keyboard's eight modifiers then three key usages, in one field of eleven values:
+    /// ```
+    /// use universal_serial_bus_host::human_interface_device::{MainItem, Usage, main_items};
+    ///
+    /// let report_descriptor = [
+    ///     0x05, 0x07, // Usage Page (Keyboard)
+    ///     0x19, 0xe0, 0x29, 0xe7, // Usage Minimum 0xe0, Usage Maximum 0xe7
+    ///     0x19, 0x04, 0x29, 0x06, // Usage Minimum 0x04, Usage Maximum 0x06
+    ///     0x75, 0x01, 0x95, 0x0b, 0x81, 0x02, // eleven 1-bit values, Input (Data, Variable)
+    /// ];
+    /// let Some(Ok(MainItem::Field(field))) = main_items(&report_descriptor).next() else {
+    ///     panic!()
+    /// };
+    /// let ids: Vec<u16> = field.usages().map(|usage| usage.id).collect();
+    /// assert_eq!(ids, [0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0x04, 0x05, 0x06]);
+    /// assert_eq!(field.usages().nth(9), Some(Usage { page: 7, id: 0x05 }));
+    /// ```
+    pub fn usages(&self) -> Usages<'a> {
+        Usages {
+            items: items(self.local_items),
+            page: self.usage_page,
+            minimum: None,
+            range: None,
+            remaining: self.usage_count,
+        }
     }
 
     /// Whether the field is constant: padding, not data ([`FLAG_CONSTANT`]).
@@ -753,20 +812,104 @@ impl ReportField {
     }
 }
 
+/// **The usages of one field**, in item order, as [`ReportField::usages`] reads them.
+#[derive(Debug, Clone)]
+pub struct Usages<'a> {
+    items: Items<'a>,
+    /// The `Usage Page` at the main item, for every usage that does not carry its own.
+    page: u16,
+    /// A `Usage Minimum` read, waiting for its maximum.
+    minimum: Option<PendingUsage>,
+    /// The range being read: the next id, the last id, and their page.
+    range: Option<(u16, u16, u16)>,
+    /// How many usages are left.
+    remaining: u64,
+}
+
+impl Usages<'_> {
+    /// Read items up to the next usage or range: a single usage comes back as `Some(Some(usage))`,
+    /// a range is left in `range` as `Some(None)`, and the end of the items is `None`.
+    fn load(&mut self) -> Option<Option<Usage>> {
+        loop {
+            let item = self.items.next()?.ok()?;
+            if item.item_type != ItemType::Local {
+                continue;
+            }
+            let usage = PendingUsage::from_item(&item);
+            match item.tag {
+                USAGE => return Some(Some(usage.resolve(self.page))),
+                USAGE_MINIMUM => self.minimum = Some(usage),
+                USAGE_MAXIMUM => {
+                    if let Some(minimum) = self.minimum.take() {
+                        let first = minimum.resolve(self.page);
+                        self.range = Some((first.id, usage.resolve(self.page).id, first.page));
+                        return Some(None);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Iterator for Usages<'_> {
+    type Item = Usage;
+
+    fn next(&mut self) -> Option<Usage> {
+        self.nth(0)
+    }
+
+    fn nth(&mut self, mut n: usize) -> Option<Usage> {
+        loop {
+            if let Some((next, last, page)) = self.range {
+                // How many usages the range has left, `next` included.
+                let left = usize::from(last - next) + 1;
+                if n < left {
+                    // `n` is below `left`, so `next + n` is at most `last`.
+                    let id = next + n as u16;
+                    self.range = (id < last).then(|| (id + 1, last, page));
+                    self.remaining = self.remaining.saturating_sub(n as u64 + 1);
+                    return Some(Usage { page, id });
+                }
+                n -= left;
+                self.remaining = self.remaining.saturating_sub(left as u64);
+                self.range = None;
+                continue;
+            }
+            if let Some(usage) = self.load()? {
+                self.remaining = self.remaining.saturating_sub(1);
+                match n.checked_sub(1) {
+                    None => return Some(usage),
+                    Some(fewer) => n = fewer,
+                }
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match usize::try_from(self.remaining) {
+            Ok(remaining) => (remaining, Some(remaining)),
+            Err(_) => (usize::MAX, None),
+        }
+    }
+}
+
+impl core::iter::FusedIterator for Usages<'_> {}
+
 /// **One main item**, with the state in effect at it, as [`main_items`] yields it. A later
 /// release may add a kind, so a `match` on it ends in a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum MainItem {
+pub enum MainItem<'a> {
     /// An `Input`, `Output` or `Feature` item.
-    Field(ReportField),
+    Field(ReportField<'a>),
     /// A `Collection` opens.
     #[non_exhaustive]
     Collection {
         /// [`COLLECTION_APPLICATION`], [`COLLECTION_PHYSICAL`] and the rest of section 6.2.2.6;
         /// 0x80 to 0xff are the vendor's.
         collection_type: u8,
-        /// Its usage: the first `Usage` before it, else its `Usage Minimum`.
+        /// Its usage: the first of its local items' usages, a `Usage` or the start of a range.
         usage: Option<Usage>,
     },
     /// The innermost open collection closes.
@@ -814,13 +957,80 @@ struct Globals {
     report_count: u32,
 }
 
-/// The local state (HID 1.11 section 6.2.2.8), which each main item clears.
+/// The local state (HID 1.11 section 6.2.2.8), which each main item clears. It holds no usage
+/// but the first: the field reads the rest from the descriptor's bytes, so a field may have any
+/// number of usages and this state keeps a fixed size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Locals {
-    usages: [PendingUsage; MAXIMUM_USAGES],
-    usage_count: usize,
-    usage_minimum: Option<PendingUsage>,
-    usage_maximum: Option<PendingUsage>,
+    /// Where the first local item since the last main item starts.
+    start: Option<usize>,
+    /// The first usage, a `Usage` or the start of a range, for a collection.
+    first: Option<PendingUsage>,
+    /// A `Usage Minimum` waiting for its maximum, and where it starts.
+    minimum: Option<(PendingUsage, usize)>,
+    /// The `Usage Page` a range with one four-byte end requires at the main item, and where that
+    /// range's maximum starts.
+    required_page: Option<(u16, usize)>,
+    /// How many usages the local items name, each range counted whole.
+    usage_count: u64,
+}
+
+impl Locals {
+    /// Refuse a `Usage Minimum` still waiting for its maximum.
+    fn no_open_range(&self) -> Result<(), ReportDescriptorError> {
+        match self.minimum {
+            Some((_, offset)) => Err(ReportDescriptorError::UsageMinimumWithoutMaximum { offset }),
+            None => Ok(()),
+        }
+    }
+
+    /// Close the range a `Usage Maximum` at `offset` ends: check it against its minimum and count
+    /// its usages.
+    fn close_range(
+        &mut self,
+        maximum: PendingUsage,
+        offset: usize,
+    ) -> Result<(), ReportDescriptorError> {
+        let (minimum, _) = self
+            .minimum
+            .take()
+            .ok_or(ReportDescriptorError::UsageMaximumWithoutMinimum { offset })?;
+        let across = ReportDescriptorError::UsageRangeAcrossPages { offset };
+        let page = |usage: PendingUsage| (usage.value >> 16) as u16;
+        match (minimum.extended, maximum.extended) {
+            (true, true) if page(minimum) != page(maximum) => return Err(across),
+            (true, false) | (false, true) => {
+                let own = if minimum.extended {
+                    page(minimum)
+                } else {
+                    page(maximum)
+                };
+                match self.required_page {
+                    Some((required, _)) if required != own => return Err(across),
+                    Some(_) => {}
+                    None => self.required_page = Some((own, offset)),
+                }
+            }
+            _ => {}
+        }
+        let (low, high) = (minimum.value as u16, maximum.value as u16);
+        let below = ReportDescriptorError::UsageMaximumBelowMinimum { offset };
+        let span = high.checked_sub(low).ok_or(below)?;
+        self.usage_count += u64::from(span) + 1;
+        Ok(())
+    }
+
+    /// Check the local items at a main item whose `Usage Page` is `page`: no range left open, and
+    /// a range with one four-byte end on that page.
+    fn finish(&self, page: u16) -> Result<(), ReportDescriptorError> {
+        self.no_open_range()?;
+        match self.required_page {
+            Some((required, offset)) if required != page => {
+                Err(ReportDescriptorError::UsageRangeAcrossPages { offset })
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// **The main items of a report descriptor**, as [`main_items`] reads them. After a refusal it
@@ -897,7 +1107,7 @@ fn maximum(item: &Item<'_>, minimum: i64) -> i64 {
     }
 }
 
-impl MainItems<'_> {
+impl<'a> MainItems<'a> {
     /// Apply a global item to the state.
     fn global(&mut self, item: &Item<'_>) -> Result<(), ReportDescriptorError> {
         let offset = item.offset;
@@ -945,31 +1155,33 @@ impl MainItems<'_> {
     fn local(&mut self, item: &Item<'_>) -> Result<(), ReportDescriptorError> {
         let offset = item.offset;
         let locals = &mut self.locals;
+        let usage = PendingUsage::from_item(item);
         match item.tag {
             USAGE => {
-                let slot = locals
-                    .usages
-                    .get_mut(locals.usage_count)
-                    .ok_or(ReportDescriptorError::TooManyUsages { offset })?;
-                *slot = PendingUsage::from_item(item);
+                locals.no_open_range()?;
+                locals.first.get_or_insert(usage);
                 locals.usage_count += 1;
             }
-            USAGE_MINIMUM => locals.usage_minimum = Some(PendingUsage::from_item(item)),
-            USAGE_MAXIMUM => locals.usage_maximum = Some(PendingUsage::from_item(item)),
+            USAGE_MINIMUM => {
+                locals.no_open_range()?;
+                locals.first.get_or_insert(usage);
+                locals.minimum = Some((usage, offset));
+            }
+            USAGE_MAXIMUM => locals.close_range(usage, offset)?,
             DESIGNATOR_INDEX..=DESIGNATOR_MAXIMUM | STRING_INDEX..=STRING_MAXIMUM => {}
             _ => return Err(ReportDescriptorError::UnsupportedItem { offset }),
         }
+        locals.start.get_or_insert(offset);
         Ok(())
     }
 
-    /// The field a main item of `kind` defines, with the state in effect.
-    fn field(&self, kind: FieldKind, flags: u32) -> ReportField {
-        let page = self.globals.usage_page;
+    /// The field a main item of `kind` at `offset` defines, with the state in effect.
+    fn field(&self, kind: FieldKind, flags: u32, offset: usize) -> ReportField<'a> {
         let locals = &self.locals;
-        let mut usages = [Usage::default(); MAXIMUM_USAGES];
-        for (usage, pending) in usages.iter_mut().zip(&locals.usages[..locals.usage_count]) {
-            *usage = pending.resolve(page);
-        }
+        let local_items = match locals.start {
+            Some(start) => self.items.bytes.get(start..offset).unwrap_or_default(),
+            None => &[],
+        };
         let globals = &self.globals;
         ReportField {
             kind,
@@ -983,17 +1195,17 @@ impl MainItems<'_> {
             physical_maximum: globals.physical_maximum,
             unit_exponent: globals.unit_exponent,
             unit: globals.unit,
-            usage_minimum: locals.usage_minimum.map(|pending| pending.resolve(page)),
-            usage_maximum: locals.usage_maximum.map(|pending| pending.resolve(page)),
-            usages,
-            usage_count: locals.usage_count as u8,
+            local_items,
+            usage_page: globals.usage_page,
+            usage_count: locals.usage_count,
         }
     }
 
     /// The main item an item of type main is, with the state applied.
-    fn main(&mut self, item: &Item<'_>) -> Result<MainItem, ReportDescriptorError> {
+    fn main(&mut self, item: &Item<'_>) -> Result<MainItem<'a>, ReportDescriptorError> {
         let offset = item.offset;
         let flags = item.unsigned().unwrap_or(0);
+        self.locals.finish(self.globals.usage_page)?;
         let main = match item.tag {
             INPUT | OUTPUT | FEATURE => {
                 let kind = match item.tag {
@@ -1002,7 +1214,7 @@ impl MainItems<'_> {
                     _ => FieldKind::Feature,
                 };
                 // One call for the three kinds, so the proofs build one field, not three.
-                MainItem::Field(self.field(kind, flags))
+                MainItem::Field(self.field(kind, flags, offset))
             }
             COLLECTION => {
                 if self.collection_depth == MAXIMUM_COLLECTION_DEPTH {
@@ -1011,14 +1223,10 @@ impl MainItems<'_> {
                 let collection_type = u8::try_from(flags)
                     .map_err(|_| ReportDescriptorError::InvalidCollectionType { offset })?;
                 let page = self.globals.usage_page;
-                let locals = &self.locals;
-                let first = locals.usages[..locals.usage_count].first().copied();
                 self.collection_depth += 1;
                 MainItem::Collection {
                     collection_type,
-                    usage: first
-                        .or(locals.usage_minimum)
-                        .map(|pending| pending.resolve(page)),
+                    usage: self.locals.first.map(|pending| pending.resolve(page)),
                 }
             }
             END_COLLECTION => {
@@ -1035,7 +1243,7 @@ impl MainItems<'_> {
     }
 
     /// The next main item, having applied every global and local item before it.
-    fn advance(&mut self) -> Option<Result<MainItem, ReportDescriptorError>> {
+    fn advance(&mut self) -> Option<Result<MainItem<'a>, ReportDescriptorError>> {
         loop {
             let item = match self.items.next() {
                 Some(Ok(item)) => item,
@@ -1062,8 +1270,8 @@ impl MainItems<'_> {
     }
 }
 
-impl Iterator for MainItems<'_> {
-    type Item = Result<MainItem, ReportDescriptorError>;
+impl<'a> Iterator for MainItems<'a> {
+    type Item = Result<MainItem<'a>, ReportDescriptorError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.finished {
@@ -1080,539 +1288,13 @@ impl Iterator for MainItems<'_> {
 impl core::iter::FusedIterator for MainItems<'_> {}
 
 #[cfg(test)]
-mod tests {
-    extern crate std;
-    use std::string::ToString;
-    use std::vec::Vec;
-
-    use super::{
-        COLLECTION_APPLICATION, COLLECTION_PHYSICAL, FieldKind, HumanInterfaceDevice,
-        HumanInterfaceDeviceError, ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_PUSH_DEPTH,
-        MAXIMUM_USAGES, MainItem, ReportDescriptorError, ReportField, Usage,
-        find_human_interface_device, get_report_descriptor, items, main_items,
-    };
-    use crate::descriptor::DescriptorError;
-
-    /// QEMU's `usb-mouse` configuration, read from sysfs by a Linux 7.0 guest behind xHCI.
-    const MOUSE_CONFIGURATION: [u8; 34] = [
-        0x09, 0x02, 0x22, 0x00, 0x01, 0x01, 0x06, 0xa0, 0x32, //
-        0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x01, 0x02, 0x00, //
-        0x09, 0x21, 0x01, 0x00, 0x00, 0x01, 0x22, 0x34, 0x00, //
-        0x07, 0x05, 0x81, 0x03, 0x04, 0x00, 0x07,
-    ];
-
-    /// QEMU's `usb-tablet` configuration, from the same guest: no boot protocol.
-    const TABLET_CONFIGURATION: [u8; 34] = [
-        0x09, 0x02, 0x22, 0x00, 0x01, 0x01, 0x07, 0xa0, 0x32, //
-        0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, //
-        0x09, 0x21, 0x01, 0x00, 0x00, 0x01, 0x22, 0x4a, 0x00, //
-        0x07, 0x05, 0x81, 0x03, 0x08, 0x00, 0x04,
-    ];
-
-    /// QEMU's `usb-kbd` configuration, from the same guest: class definition 1.11.
-    const KEYBOARD_CONFIGURATION: [u8; 34] = [
-        0x09, 0x02, 0x22, 0x00, 0x01, 0x01, 0x08, 0xa0, 0x32, //
-        0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x01, 0x01, 0x00, //
-        0x09, 0x21, 0x11, 0x01, 0x00, 0x01, 0x22, 0x3f, 0x00, //
-        0x07, 0x05, 0x81, 0x03, 0x08, 0x00, 0x07,
-    ];
-
-    /// QEMU's `usb-mouse` report descriptor, 52 bytes, from the guest's `GET_DESCRIPTOR`.
-    const MOUSE_REPORT_DESCRIPTOR: [u8; 52] = [
-        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29,
-        0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x03,
-        0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75,
-        0x08, 0x95, 0x03, 0x81, 0x06, 0xc0, 0xc0,
-    ];
-
-    /// QEMU's `usb-tablet` report descriptor, 74 bytes: absolute X and Y of 0 to 32767.
-    const TABLET_REPORT_DESCRIPTOR: [u8; 74] = [
-        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29,
-        0x05, 0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x03,
-        0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x35, 0x00,
-        0x46, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0x05, 0x01, 0x09, 0x38, 0x15, 0x81,
-        0x25, 0x7f, 0x35, 0x00, 0x45, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
-    ];
-
-    /// QEMU's `usb-kbd` report descriptor, 63 bytes: modifiers, a reserved byte, five lights as
-    /// output, and six key slots.
-    const KEYBOARD_REPORT_DESCRIPTOR: [u8; 63] = [
-        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x75, 0x01, 0x95, 0x08, 0x05, 0x07, 0x19, 0xe0, 0x29,
-        0xe7, 0x15, 0x00, 0x25, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05,
-        0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91,
-        0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0xff, 0x05, 0x07, 0x19, 0x00, 0x29, 0xff,
-        0x81, 0x00, 0xc0,
-    ];
-
-    fn usage(page: u16, id: u16) -> Usage {
-        Usage { page, id }
-    }
-
-    /// Every main item, or the first refusal.
-    fn parse(report_descriptor: &[u8]) -> Result<Vec<MainItem>, ReportDescriptorError> {
-        main_items(report_descriptor).collect()
-    }
-
-    /// The fields alone, of a descriptor that must parse.
-    fn fields(report_descriptor: &[u8]) -> Vec<ReportField> {
-        parse(report_descriptor)
-            .unwrap()
-            .into_iter()
-            .filter_map(|item| match item {
-                MainItem::Field(field) => Some(field),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_three_captured_devices_are_found_with_their_report_descriptor_lengths() {
-        let found = |configuration: &[u8]| -> HumanInterfaceDevice {
-            find_human_interface_device(configuration).unwrap()
-        };
-        let mouse = found(&MOUSE_CONFIGURATION);
-        assert_eq!((mouse.configuration, mouse.interface), (1, 0));
-        assert_eq!((mouse.subclass, mouse.protocol), (1, 2));
-        assert_eq!(mouse.report_descriptor_bytes, 52);
-        assert_eq!((mouse.endpoint, mouse.maximum_packet_bytes), (0x81, 4));
-        assert_eq!(mouse.interval, 7);
-
-        let tablet = found(&TABLET_CONFIGURATION);
-        assert_eq!((tablet.subclass, tablet.protocol), (0, 0));
-        assert_eq!(tablet.report_descriptor_bytes, 74);
-        assert_eq!((tablet.maximum_packet_bytes, tablet.interval), (8, 4));
-
-        let keyboard = found(&KEYBOARD_CONFIGURATION);
-        assert_eq!((keyboard.subclass, keyboard.protocol), (1, 1));
-        assert_eq!(keyboard.report_descriptor_bytes, 63);
-        assert_eq!((keyboard.maximum_packet_bytes, keyboard.interval), (8, 7));
-    }
-
-    #[test]
-    fn the_captured_request_for_the_mouse_report_descriptor_is_rebuilt() {
-        // usbmon: `s 81 06 2200 0000 0034`.
-        let packet = get_report_descriptor(0, 52);
-        assert_eq!(
-            packet.to_le_bytes(),
-            [0x81, 0x06, 0x00, 0x22, 0, 0, 0x34, 0]
-        );
-        assert!(packet.is_device_to_host());
-    }
-
-    #[test]
-    fn a_device_of_another_class_is_refused() {
-        // QEMU's `usb-storage` at high speed: mass storage, no human interface.
-        let storage = [
-            0x09, 0x02, 0x20, 0x00, 0x01, 0x01, 0x05, 0xc0, 0x00, //
-            0x09, 0x04, 0x00, 0x00, 0x02, 0x08, 0x06, 0x50, 0x00, //
-            0x07, 0x05, 0x81, 0x02, 0x00, 0x02, 0x00, //
-            0x07, 0x05, 0x02, 0x02, 0x00, 0x02, 0x00,
-        ];
-        assert_eq!(
-            find_human_interface_device(&storage),
-            Err(HumanInterfaceDeviceError::NoHumanInterfaceDevice)
-        );
-    }
-
-    #[test]
-    fn an_interface_without_its_class_descriptor_or_endpoint_is_named() {
-        let mut no_report = MOUSE_CONFIGURATION;
-        no_report[24] = 0x23; // the entry names a physical descriptor instead
-        assert_eq!(
-            find_human_interface_device(&no_report),
-            Err(HumanInterfaceDeviceError::MissingReportDescriptor { interface: 0 })
-        );
-        let mut empty_report = MOUSE_CONFIGURATION;
-        empty_report[25] = 0;
-        assert_eq!(
-            find_human_interface_device(&empty_report),
-            Err(HumanInterfaceDeviceError::MissingReportDescriptor { interface: 0 })
-        );
-        let mut out_only = MOUSE_CONFIGURATION;
-        out_only[29] = 0x01; // endpoint 1 OUT
-        assert_eq!(
-            find_human_interface_device(&out_only),
-            Err(HumanInterfaceDeviceError::MissingInterruptIn { interface: 0 })
-        );
-        let mut alternate = MOUSE_CONFIGURATION;
-        alternate[12] = 1; // alternate setting 1, which SET_CONFIGURATION does not select
-        assert_eq!(
-            find_human_interface_device(&alternate),
-            Err(HumanInterfaceDeviceError::NoHumanInterfaceDevice)
-        );
-        let mut truncated = MOUSE_CONFIGURATION;
-        truncated[2] = 35;
-        assert!(matches!(
-            find_human_interface_device(&truncated),
-            Err(HumanInterfaceDeviceError::Descriptor(_))
-        ));
-    }
-
-    #[test]
-    fn a_class_descriptor_after_the_endpoint_and_a_later_interface_are_read() {
-        // The endpoint before the class descriptor, as some devices send them.
-        let mut swapped = [0; 34];
-        swapped[..18].copy_from_slice(&MOUSE_CONFIGURATION[..18]);
-        swapped[18..25].copy_from_slice(&MOUSE_CONFIGURATION[27..]);
-        swapped[25..].copy_from_slice(&MOUSE_CONFIGURATION[18..27]);
-        let mouse = find_human_interface_device(&swapped).unwrap();
-        assert_eq!((mouse.report_descriptor_bytes, mouse.endpoint), (52, 0x81));
-
-        // Interface 0 has no report descriptor; interface 1, the tablet's, is taken.
-        let mut two = [0; 50];
-        two[..9].copy_from_slice(&[0x09, 0x02, 50, 0x00, 0x02, 0x01, 0x00, 0xa0, 0x32]);
-        two[9..18].copy_from_slice(&MOUSE_CONFIGURATION[9..18]);
-        two[18..25].copy_from_slice(&MOUSE_CONFIGURATION[27..]);
-        two[25..34].copy_from_slice(&TABLET_CONFIGURATION[9..18]);
-        two[34..].copy_from_slice(&TABLET_CONFIGURATION[18..]);
-        two[27] = 1; // the tablet is interface 1
-        let tablet = find_human_interface_device(&two).unwrap();
-        assert_eq!((tablet.interface, tablet.report_descriptor_bytes), (1, 74));
-        assert_eq!(tablet.endpoint, 0x81);
-    }
-
-    #[test]
-    fn the_mouse_report_descriptor_parses_into_its_three_fields() {
-        let all = parse(&MOUSE_REPORT_DESCRIPTOR).unwrap();
-        assert_eq!(all.len(), 7);
-        assert!(matches!(
-            all[0],
-            MainItem::Collection { collection_type: COLLECTION_APPLICATION, usage: Some(u), .. }
-                if u == usage(1, 2)
-        ));
-        assert!(matches!(
-            all[1],
-            MainItem::Collection { collection_type: COLLECTION_PHYSICAL, usage: Some(u), .. }
-                if u == usage(1, 1)
-        ));
-        assert_eq!(all[5..], [MainItem::EndCollection, MainItem::EndCollection]);
-
-        let fields = fields(&MOUSE_REPORT_DESCRIPTOR);
-        let buttons = fields[0];
-        assert_eq!(buttons.kind, FieldKind::Input);
-        assert_eq!((buttons.report_size_bits, buttons.report_count), (1, 5));
-        assert_eq!((buttons.logical_minimum, buttons.logical_maximum), (0, 1));
-        assert_eq!(buttons.usage_minimum, Some(usage(9, 1)));
-        assert_eq!(buttons.usage_maximum, Some(usage(9, 5)));
-        assert!(buttons.is_variable() && !buttons.is_constant() && !buttons.is_relative());
-        assert!(buttons.usages().is_empty());
-
-        let padding = fields[1];
-        assert!(padding.is_constant());
-        assert_eq!((padding.report_size_bits, padding.report_count), (3, 1));
-        assert_eq!(padding.usage_minimum, None);
-
-        let motion = fields[2];
-        assert_eq!(
-            motion.usages(),
-            [usage(1, 0x30), usage(1, 0x31), usage(1, 0x38)]
-        );
-        assert_eq!(
-            (motion.logical_minimum, motion.logical_maximum),
-            (-127, 127)
-        );
-        assert_eq!((motion.report_size_bits, motion.report_count), (8, 3));
-        assert!(motion.is_relative() && motion.is_variable());
-        assert_eq!(motion.report_id, None);
-    }
-
-    #[test]
-    fn the_tablet_report_descriptor_reports_absolute_positions_of_sixteen_bits() {
-        let fields = fields(&TABLET_REPORT_DESCRIPTOR);
-        assert_eq!(fields.len(), 4);
-        let position = fields[2];
-        assert_eq!(position.usages(), [usage(1, 0x30), usage(1, 0x31)]);
-        assert_eq!((position.report_size_bits, position.report_count), (16, 2));
-        assert_eq!(
-            (position.logical_minimum, position.logical_maximum),
-            (0, 32767)
-        );
-        assert_eq!(
-            (position.physical_minimum, position.physical_maximum),
-            (0, 32767)
-        );
-        assert!(!position.is_relative());
-        let wheel = fields[3];
-        assert_eq!(wheel.usages(), [usage(1, 0x38)]);
-        assert_eq!((wheel.logical_minimum, wheel.logical_maximum), (-127, 127));
-        assert_eq!((wheel.physical_minimum, wheel.physical_maximum), (0, 0));
-        assert!(wheel.is_relative());
-    }
-
-    #[test]
-    fn the_keyboard_report_descriptor_reads_its_lights_and_a_maximum_of_255() {
-        let fields = fields(&KEYBOARD_REPORT_DESCRIPTOR);
-        assert_eq!(fields.len(), 5);
-        let modifiers = fields[0];
-        assert_eq!(modifiers.usage_minimum, Some(usage(7, 0xe0)));
-        assert_eq!(modifiers.usage_maximum, Some(usage(7, 0xe7)));
-        assert_eq!((modifiers.report_size_bits, modifiers.report_count), (1, 8));
-        assert!(fields[1].is_constant());
-        let lights = fields[2];
-        assert_eq!(lights.kind, FieldKind::Output);
-        assert_eq!(lights.usage_minimum, Some(usage(8, 1)));
-        assert_eq!(lights.usage_maximum, Some(usage(8, 5)));
-        assert_eq!(fields[3].kind, FieldKind::Output);
-        assert!(fields[3].is_constant());
-        let keys = fields[4];
-        assert_eq!(keys.kind, FieldKind::Input);
-        assert!(!keys.is_variable(), "an array of key slots");
-        assert_eq!((keys.report_size_bits, keys.report_count), (8, 6));
-        // `15 00 25 ff`: a minimum of 0 makes the one-byte maximum unsigned.
-        assert_eq!((keys.logical_minimum, keys.logical_maximum), (0, 255));
-        assert_eq!(keys.usage_maximum, Some(usage(7, 0xff)));
-    }
-
-    #[test]
-    fn items_of_every_size_and_a_long_item_are_read() {
-        let bytes = [
-            0x04, // Usage Page, no data
-            0x05, 0x0c, // one byte
-            0x06, 0x00, 0xff, // two bytes
-            0x07, 1, 2, 3, 4, // four bytes
-            0xfe, 2, 0x10, 0xaa, 0xbb, // a long item, two bytes of data, tag 0x10
-            0x0c, // reserved type 3, tag 0
-        ];
-        let read: Vec<_> = items(&bytes).map(Result::unwrap).collect();
-        let lengths: Vec<_> = read.iter().map(|item| item.data.len()).collect();
-        assert_eq!(lengths, [0, 1, 2, 4, 2, 0]);
-        let offsets: Vec<_> = read.iter().map(|item| item.offset).collect();
-        assert_eq!(offsets, [0, 1, 3, 6, 11, 16]);
-        assert_eq!(read[2].unsigned(), Some(0xff00));
-        assert_eq!(read[2].signed(), Some(-256));
-        assert_eq!(read[3].unsigned(), Some(0x0403_0201));
-        assert_eq!((read[4].item_type, read[4].tag), (ItemType::Long, 0x10));
-        assert_eq!(read[5].item_type, ItemType::Reserved);
-        assert_eq!(read[0].unsigned(), Some(0));
-    }
-
-    #[test]
-    fn a_truncated_item_is_refused_and_ends_the_read() {
-        for (bytes, offset) in [
-            (&[0x05][..], 0),
-            (&[0x05, 0x01, 0x27, 1, 2, 3][..], 2),
-            (&[0xfe][..], 0),
-            (&[0xfe, 3, 0, 1, 2][..], 0),
-        ] {
-            let mut read = items(bytes);
-            let refusal = read.by_ref().find_map(Result::err);
-            assert_eq!(refusal, Some(ReportDescriptorError::Truncated { offset }));
-            assert!(read.next().is_none());
-        }
-    }
-
-    #[test]
-    fn push_saves_and_pop_restores_the_global_state() {
-        let bytes = [
-            0x05, 0x01, 0x75, 0x08, 0x95, 0x02, // Generic Desktop, 2 values of 8 bits
-            0xa4, // Push
-            0x05, 0x09, 0x75, 0x01, 0x95, 0x03, 0x85, 0x07, // Button, 3 of 1 bit, report 7
-            0x09, 0x01, 0x81, 0x02, // Usage 1, Input
-            0xb4, // Pop
-            0x09, 0x30, 0x81, 0x02, // Usage X, Input
-        ];
-        let fields = fields(&bytes);
-        assert_eq!(fields[0].usages(), [usage(9, 1)]);
-        assert_eq!((fields[0].report_size_bits, fields[0].report_count), (1, 3));
-        assert_eq!(fields[0].report_id, Some(7));
-        assert_eq!(fields[1].usages(), [usage(1, 0x30)]);
-        assert_eq!((fields[1].report_size_bits, fields[1].report_count), (8, 2));
-        assert_eq!(fields[1].report_id, None);
-    }
-
-    #[test]
-    fn a_four_byte_usage_carries_its_own_page_and_the_page_applies_at_the_main_item() {
-        let bytes = [
-            0x0b, 0xe9, 0x00, 0x0c, 0x00, // Usage (Consumer, Volume Increment)
-            0x09, 0x30, // Usage 0x30, before its page
-            0x05, 0x01, // Usage Page (Generic Desktop)
-            0x81, 0x02,
-        ];
-        assert_eq!(
-            fields(&bytes)[0].usages(),
-            [usage(0x0c, 0xe9), usage(1, 0x30)]
-        );
-    }
-
-    #[test]
-    fn the_unit_exponent_is_a_four_bit_signed_number() {
-        for (data, exponent) in [(0x0e_u8, -2), (0x02, 2), (0x0f, -1), (0x08, -8)] {
-            let bytes = [0x55, data, 0x81, 0x00];
-            assert_eq!(fields(&bytes)[0].unit_exponent, exponent);
-        }
-        // A wider value is read as a plain signed number.
-        assert_eq!(fields(&[0x55, 0xf0, 0x81, 0x00])[0].unit_exponent, -16);
-    }
-
-    #[test]
-    fn the_unit_a_positive_minimum_designators_and_a_feature_are_read() {
-        let bytes = [
-            0x65, 0x11, // Unit: centimeters (SI linear, length)
-            0x15, 0x01, 0x25, 0xff, // Logical Minimum 1, Logical Maximum 255
-            0x39, 0x01, 0x79, 0x02, // Designator Index 1, String Index 2
-            0xb1, 0x02, // Feature (Data, Variable)
-        ];
-        let feature = fields(&bytes)[0];
-        assert_eq!(feature.kind, FieldKind::Feature);
-        assert_eq!(feature.unit, 0x11);
-        assert_eq!((feature.logical_minimum, feature.logical_maximum), (1, 255));
-    }
-
-    #[test]
-    fn the_report_entry_is_found_among_several_and_only_in_the_class_descriptor() {
-        // A physical descriptor entry first, then the report descriptor's.
-        let class = [
-            0x0c, 0x21, 0x11, 0x01, 0x00, 0x02, 0x23, 0x10, 0x00, 0x22, 0x34, 0x00,
-        ];
-        // A vendor descriptor shaped like a class descriptor naming 16 bytes of report.
-        let vendor = [0x09, 0x41, 0x11, 0x01, 0x00, 0x01, 0x22, 0x10, 0x00];
-        let mut configuration = Vec::from(&MOUSE_CONFIGURATION[..18]);
-        configuration.extend_from_slice(&vendor);
-        configuration.extend_from_slice(&class);
-        configuration.extend_from_slice(&MOUSE_CONFIGURATION[27..]);
-        configuration[2] = configuration.len() as u8;
-        let mouse = find_human_interface_device(&configuration).unwrap();
-        assert_eq!(mouse.report_descriptor_bytes, 52);
-    }
-
-    #[test]
-    fn every_refusal_names_the_item_it_refused() {
-        use ReportDescriptorError::*;
-        let refused = |bytes: &[u8]| parse(bytes).unwrap_err();
-        assert_eq!(refused(&[0x85, 0x00]), InvalidReportId { offset: 0 });
-        assert_eq!(refused(&[0x86, 0x00, 0x01]), InvalidReportId { offset: 0 });
-        assert_eq!(
-            refused(&[0x81, 0x00, 0xc0]),
-            EndWithoutCollection { offset: 2 }
-        );
-        assert_eq!(refused(&[0xa1, 0x01]), UnclosedCollection);
-        assert_eq!(refused(&[0xb4]), PopWithoutPush { offset: 0 });
-        assert_eq!(refused(&[0xfe, 0, 0]), UnsupportedItem { offset: 0 });
-        assert_eq!(refused(&[0x0c]), UnsupportedItem { offset: 0 });
-        assert_eq!(refused(&[0xa8, 0x01]), UnsupportedItem { offset: 0 }); // Delimiter
-        assert_eq!(refused(&[0xc4]), UnsupportedItem { offset: 0 }); // global tag 12
-        assert_eq!(refused(&[0xd0]), UnsupportedItem { offset: 0 }); // main tag 13
-        assert_eq!(
-            refused(&[0xa2, 0x00, 0x01]),
-            InvalidCollectionType { offset: 0 }
-        );
-        assert_eq!(refused(&[0x05]), Truncated { offset: 0 });
-
-        let pushes = [0xa4; MAXIMUM_PUSH_DEPTH + 1];
-        assert_eq!(
-            refused(&pushes),
-            PushTooDeep {
-                offset: MAXIMUM_PUSH_DEPTH
-            }
-        );
-        let usages = [0x08; MAXIMUM_USAGES + 1];
-        assert_eq!(
-            refused(&usages),
-            TooManyUsages {
-                offset: MAXIMUM_USAGES
-            }
-        );
-        let collections = [0xa0; MAXIMUM_COLLECTION_DEPTH + 1];
-        assert_eq!(
-            refused(&collections),
-            CollectionTooDeep {
-                offset: MAXIMUM_COLLECTION_DEPTH
-            }
-        );
-    }
-
-    #[test]
-    fn the_parse_stops_after_a_refusal_and_bounds_hold_exactly_at_their_limits() {
-        let mut parse = main_items(&[0xc0, 0xa1, 0x01, 0xc0]);
-        assert!(matches!(parse.next(), Some(Err(_))));
-        assert_eq!(parse.next(), None);
-
-        let mut nested = [0xa0; MAXIMUM_COLLECTION_DEPTH * 2];
-        nested[MAXIMUM_COLLECTION_DEPTH..].fill(0xc0);
-        assert_eq!(parse_len(&nested), Some(MAXIMUM_COLLECTION_DEPTH * 2));
-        let mut usages = [0x08; MAXIMUM_USAGES + 1];
-        usages[MAXIMUM_USAGES] = 0x80;
-        let fields = fields(&usages);
-        assert_eq!(fields[0].usages().len(), MAXIMUM_USAGES);
-        let mut balanced = [0xa4; MAXIMUM_PUSH_DEPTH * 2];
-        balanced[MAXIMUM_PUSH_DEPTH..].fill(0xb4);
-        assert_eq!(parse_len(&balanced), Some(0));
-    }
-
-    fn parse_len(bytes: &[u8]) -> Option<usize> {
-        parse(bytes).ok().map(|all| all.len())
-    }
-
-    #[test]
-    fn refusals_print_one_line_naming_their_place() {
-        assert_eq!(
-            HumanInterfaceDeviceError::NoHumanInterfaceDevice.to_string(),
-            "no human interface device interface in the configuration"
-        );
-        assert_eq!(
-            HumanInterfaceDeviceError::MissingReportDescriptor { interface: 2 }.to_string(),
-            "human interface device interface 2 names no report descriptor"
-        );
-        assert_eq!(
-            HumanInterfaceDeviceError::MissingInterruptIn { interface: 3 }.to_string(),
-            "human interface device interface 3 has no interrupt in endpoint"
-        );
-        let inner = DescriptorError::Truncated;
-        assert_eq!(
-            HumanInterfaceDeviceError::from(inner).to_string(),
-            inner.to_string()
-        );
-        use ReportDescriptorError::*;
-        let printed = [
-            (
-                Truncated { offset: 4 },
-                "the item at byte 4 runs past the end",
-            ),
-            (
-                UnsupportedItem { offset: 1 },
-                "the item at byte 1 is not one this parser reads",
-            ),
-            (
-                InvalidReportId { offset: 2 },
-                "the report id at byte 2 is not between 1 and 255",
-            ),
-            (
-                TooManyUsages { offset: 32 },
-                "the usage at byte 32 is past the 32 one main item may carry",
-            ),
-            (
-                CollectionTooDeep { offset: 16 },
-                "the collection at byte 16 nests deeper than 16",
-            ),
-            (
-                EndWithoutCollection { offset: 0 },
-                "the end collection at byte 0 closes no collection",
-            ),
-            (UnclosedCollection, "a collection is still open at the end"),
-            (
-                PushTooDeep { offset: 4 },
-                "the push at byte 4 is past the 4 saved states allowed",
-            ),
-            (
-                PopWithoutPush { offset: 0 },
-                "the pop at byte 0 has no saved state to restore",
-            ),
-            (
-                InvalidCollectionType { offset: 0 },
-                "the collection type at byte 0 does not fit a byte",
-            ),
-        ];
-        for (refusal, line) in printed {
-            assert_eq!(refusal.to_string(), line);
-        }
-    }
-}
+mod tests;
 
 #[cfg(kani)]
 mod verification {
     use super::{
-        ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_PUSH_DEPTH, MAXIMUM_USAGES, MainItem,
-        ReportDescriptorError, find_human_interface_device, items, main_items,
+        ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_PUSH_DEPTH, MainItem, PendingUsage,
+        ReportDescriptorError, Usage, find_human_interface_device, items, main_items,
     };
 
     /// Falsification: replayable `falsifications/human_interface_device.verification.the_human_interface_device_match_is_total_and_accepts_only_an_interrupt_in.patch`
@@ -1705,14 +1387,13 @@ mod verification {
     /// Falsification: replayable `falsifications/human_interface_device.verification.the_main_item_parser_is_total_and_accepts_only_balanced_collections.patch`
     /// **Each step of the main item parser never panics and keeps the collection count**: from
     /// any collection depth, saved state count, report id and logical minimum within the
-    /// parser's bounds, and up to three pending usages, reading one more short item with any
-    /// prefix and any data either refuses and stops, opens one collection, closes one that is
-    /// open, yields a field, or reaches the end, which is accepted only with no collection open.
-    /// The parser starts with none open, so by induction every descriptor it accepts closes each
-    /// collection it opens and never closes one it did not open. The proof takes one item at a
-    /// time because a whole descriptor would copy every field the parser builds. It stops at
-    /// three pending usages because each one more is another copy; the unit tests cover the
-    /// refusal past the limit.
+    /// parser's bounds, any count of usages waiting and any `Usage Minimum` waiting for its
+    /// maximum, reading one more short item with any prefix and any data either refuses and
+    /// stops, opens one collection, closes one that is open, yields a field, or reaches the end,
+    /// which is accepted only with no collection open. No main item is accepted while a range is
+    /// open. The parser starts with none open, so by induction every descriptor it accepts closes
+    /// each collection it opens and never closes one it did not open. The proof takes one item at
+    /// a time because a whole descriptor would copy every field the parser builds.
     #[kani::proof]
     #[kani::unwind(6)]
     fn the_main_item_parser_is_total_and_accepts_only_balanced_collections() {
@@ -1725,7 +1406,15 @@ mod verification {
         parser.saved_count = kani::any();
         kani::assume(parser.saved_count <= MAXIMUM_PUSH_DEPTH);
         parser.locals.usage_count = kani::any();
-        kani::assume(parser.locals.usage_count <= 3);
+        let range_open: bool = kani::any();
+        if range_open {
+            let waiting = PendingUsage {
+                value: kani::any(),
+                extended: kani::any(),
+            };
+            parser.locals.minimum = Some((waiting, 0));
+        }
+        let waiting = parser.locals.usage_count;
         parser.globals.logical_minimum = kani::any();
         parser.globals.report_id = kani::any();
         kani::assume(parser.globals.report_id != Some(0));
@@ -1737,21 +1426,113 @@ mod verification {
                 open == 0,
                 "the end is accepted only with every collection closed"
             ),
-            Some(Ok(MainItem::Collection { .. })) => assert!(now == open + 1),
-            Some(Ok(MainItem::EndCollection)) => assert!(open > 0 && now == open - 1),
+            Some(Ok(MainItem::Collection { .. })) => assert!(!range_open && now == open + 1),
+            Some(Ok(MainItem::EndCollection)) => {
+                assert!(!range_open && open > 0 && now == open - 1)
+            }
             Some(Ok(MainItem::Field(field))) => {
                 assert!(now == open);
+                assert!(!range_open, "no field while a range is open");
                 assert!(field.report_id != Some(0), "report 0 is reserved");
-                assert!(field.usages().len() == usize::from(field.usage_count));
+                assert!(field.usage_count == waiting);
             }
             Some(Err(_)) => assert!(parser.finished, "nothing after a refusal"),
         }
         assert!(now <= MAXIMUM_COLLECTION_DEPTH);
         assert!(parser.saved_count <= MAXIMUM_PUSH_DEPTH);
-        assert!(parser.locals.usage_count <= MAXIMUM_USAGES);
         // Not vacuous: a field is read with usages waiting.
-        kani::cover!(
-            matches!(read, Some(Ok(MainItem::Field(ref field))) if !field.usages().is_empty())
-        );
+        kani::cover!(matches!(read, Some(Ok(MainItem::Field(ref field))) if field.usage_count > 0));
+    }
+
+    /// Falsification: replayable `falsifications/human_interface_device.verification.a_field_yields_its_usages_in_item_order_and_refuses_a_broken_range.patch`
+    /// **A field's usages are its local items' usages and ranges, in order, and a broken range is
+    /// refused where it breaks**: for any three local items, each a `Usage`, `Usage Minimum` or
+    /// `Usage Maximum` with a one-byte value up to 4, before an `Input`, the parser accepts the
+    /// field exactly when a model that pairs each minimum with the maximum after it accepts it,
+    /// and refuses with the model's variant at the model's offset otherwise. An accepted field's
+    /// usages, read one at a time, are the model's list, `nth` lands on each of them directly, and
+    /// the count left is exact at every step. Three items reach every order of single usages and
+    /// ranges, each refusal, and a range of up to five; the unit tests cover longer descriptors,
+    /// four-byte ends and their pages.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn a_field_yields_its_usages_in_item_order_and_refuses_a_broken_range() {
+        let mut bytes = [0_u8; 8];
+        bytes[6] = 0x81; // Input
+        bytes[7] = 0x02;
+        // The model: the usages expected, and the first refusal.
+        let mut expected = [0_u16; 8];
+        let mut count = 0;
+        let mut minimum: Option<(u8, usize)> = None;
+        let mut refusal = None;
+        for index in 0..3 {
+            let offset = 2 * index;
+            let tag: u8 = kani::any();
+            kani::assume(tag <= 2);
+            let value: u8 = kani::any();
+            kani::assume(value <= 4);
+            bytes[offset] = 0x09 | (tag << 4);
+            bytes[offset + 1] = value;
+            if refusal.is_some() {
+                continue;
+            }
+            match (tag, minimum) {
+                (0 | 1, Some((_, at))) => {
+                    refusal = Some(ReportDescriptorError::UsageMinimumWithoutMaximum { offset: at })
+                }
+                (0, None) => {
+                    expected[count] = u16::from(value);
+                    count += 1;
+                }
+                (1, None) => minimum = Some((value, offset)),
+                (_, None) => {
+                    refusal = Some(ReportDescriptorError::UsageMaximumWithoutMinimum { offset })
+                }
+                (_, Some((low, _))) if value < low => {
+                    refusal = Some(ReportDescriptorError::UsageMaximumBelowMinimum { offset })
+                }
+                (_, Some((low, _))) => {
+                    for id in low..=value {
+                        expected[count] = u16::from(id);
+                        count += 1;
+                    }
+                    minimum = None;
+                }
+            }
+        }
+        if let (None, Some((_, at))) = (refusal, minimum) {
+            refusal = Some(ReportDescriptorError::UsageMinimumWithoutMaximum { offset: at });
+        }
+        let read = main_items(&bytes).next();
+        match refusal {
+            Some(refusal) => assert!(read == Some(Err(refusal)), "the model's refusal"),
+            None => {
+                let Some(Ok(MainItem::Field(field))) = read else {
+                    panic!("the model accepts")
+                };
+                let mut usages = field.usages();
+                for (index, id) in expected[..count].iter().enumerate() {
+                    assert!(usages.size_hint() == (count - index, Some(count - index)));
+                    let usage = Usage { page: 0, id: *id };
+                    assert!(usages.next() == Some(usage), "the next usage in order");
+                    assert!(
+                        field.usages().nth(index) == Some(usage),
+                        "a jump lands on it"
+                    );
+                }
+                assert!(usages.size_hint() == (0, Some(0)));
+                assert!(usages.next().is_none(), "no usage past the list");
+            }
+        }
+        // Not vacuous: a field with a range after a single usage, and each refusal.
+        kani::cover!(count == 5 && expected[0] != expected[1]);
+        kani::cover!(matches!(
+            refusal,
+            Some(ReportDescriptorError::UsageMaximumBelowMinimum { .. })
+        ));
+        kani::cover!(matches!(
+            refusal,
+            Some(ReportDescriptorError::UsageMinimumWithoutMaximum { offset: 4 })
+        ));
     }
 }

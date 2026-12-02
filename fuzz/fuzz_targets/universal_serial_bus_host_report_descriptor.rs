@@ -9,7 +9,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use universal_serial_bus_host::human_interface_device::{
-    ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_USAGES, MainItem, items, main_items,
+    ItemType, MAXIMUM_COLLECTION_DEPTH, MainItem, items, main_items,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -41,7 +41,20 @@ fuzz_target!(|data: &[u8]| {
             }
             Ok(MainItem::EndCollection) => open = open.checked_sub(1).unwrap(),
             Ok(MainItem::Field(field)) => {
-                assert!(field.usages().len() <= MAXIMUM_USAGES);
+                // The usages count what they yield, and a jump lands where single steps do. A
+                // range may name 65,536 usages, so the walk stops at the first few thousand.
+                let (low, high) = field.usages().size_hint();
+                assert_eq!(Some(low), high);
+                let mut stepped = field.usages();
+                for (index, usage) in field.usages().take(4096).enumerate() {
+                    assert_eq!(field.usages().nth(index), Some(usage));
+                    assert_eq!(stepped.next(), Some(usage));
+                    assert_eq!(stepped.size_hint().0, low - index - 1);
+                }
+                if low <= 4096 {
+                    assert_eq!(field.usages().count(), low);
+                    assert_eq!(field.usages().nth(low), None);
+                }
                 assert_ne!(field.report_id, Some(0));
             }
             Ok(_) => {}
