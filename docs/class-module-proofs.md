@@ -56,7 +56,7 @@ Two are about the boot mouse, in `src/boot_mouse.rs`:
   to 25 bytes, `find_boot_mouse` never panics, and what it accepts is an interrupt `IN` endpoint
   numbered above zero, at least three bytes wide.
 - `the_mouse_report_parser_is_total_and_reads_the_first_three_bytes`: for every buffer of up to
-  eight bytes, `MouseReport::parse` never panics, accepts exactly the buffers of three bytes or
+  eight bytes, `BootReport::parse` never panics, accepts exactly the buffers of three bytes or
   more, and reads the buttons, X and Y from bytes 0, 1 and 2.
 
 Four are about mass storage, in `src/mass_storage.rs`:

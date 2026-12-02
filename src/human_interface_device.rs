@@ -35,11 +35,11 @@ use crate::request::{Direction, Recipient, RequestKind, RequestType, SetupPacket
 /// `HID` in its table of class descriptor types). It follows the interface descriptor, and names
 /// the report descriptor's length.
 #[doc(alias = "HID")]
-pub const HUMAN_INTERFACE_DEVICE_DESCRIPTOR: u8 = 0x21;
+pub const HUMAN_INTERFACE_DEVICE_DESCRIPTOR_TYPE: u8 = 0x21;
 
 /// The class descriptor type of the report descriptor (HID 1.11 section 7.1, `Report`). A host
 /// fetches it with a `GET_DESCRIPTOR` to the interface, as [`get_report_descriptor`] builds.
-pub const REPORT_DESCRIPTOR: u8 = 0x22;
+pub const REPORT_DESCRIPTOR_TYPE: u8 = 0x22;
 
 /// The `GET_DESCRIPTOR` request code (USB 2.0 Table 9-4), which HID 1.11 section 7.1.1 reuses
 /// with the interface as recipient.
@@ -153,14 +153,14 @@ pub enum HumanInterfaceDeviceError {
     /// one of length zero, or that has no class descriptor at all. Without it the host cannot
     /// read a report.
     #[non_exhaustive]
-    MissingReportDescriptor {
+    NoReportDescriptor {
         /// The interface that had none.
         interface: u8,
     },
     /// A human interface device interface with no interrupt `IN` endpoint numbered above 0 with
     /// packets of at least a byte, which section 4.4 requires of every one.
     #[non_exhaustive]
-    MissingInterruptIn {
+    NoInterruptIn {
         /// The interface that had none.
         interface: u8,
     },
@@ -182,11 +182,11 @@ impl core::fmt::Display for HumanInterfaceDeviceError {
             Self::NoHumanInterfaceDevice => {
                 f.write_str("no human interface device interface in the configuration")
             }
-            Self::MissingReportDescriptor { interface } => write!(
+            Self::NoReportDescriptor { interface } => write!(
                 f,
                 "human interface device interface {interface} names no report descriptor"
             ),
-            Self::MissingInterruptIn { interface } => write!(
+            Self::NoInterruptIn { interface } => write!(
                 f,
                 "human interface device interface {interface} has no interrupt in endpoint"
             ),
@@ -239,15 +239,15 @@ fn is_report_endpoint(endpoint: &EndpointDescriptor) -> bool {
 }
 
 /// The report descriptor's length from a class descriptor of type
-/// [`HUMAN_INTERFACE_DEVICE_DESCRIPTOR`] (HID 1.11 section 6.2.1): byte 5 counts the class
+/// [`HUMAN_INTERFACE_DEVICE_DESCRIPTOR_TYPE`] (HID 1.11 section 6.2.1): byte 5 counts the class
 /// descriptors that follow from byte 6, three bytes each (a type, then a length), and the first
-/// one of type [`REPORT_DESCRIPTOR`] with a length above 0 is the answer.
+/// one of type [`REPORT_DESCRIPTOR_TYPE`] with a length above 0 is the answer.
 fn report_descriptor_bytes(descriptor: &[u8]) -> Option<u16> {
     let count = usize::from(*descriptor.get(5)?);
     let mut at = 6;
     for _ in 0..count {
         let entry = descriptor.get(at..at + 3)?;
-        if entry[0] == REPORT_DESCRIPTOR {
+        if entry[0] == REPORT_DESCRIPTOR_TYPE {
             let length = u16::from_le_bytes([entry[1], entry[2]]);
             return (length != 0).then_some(length);
         }
@@ -269,8 +269,8 @@ impl Candidate {
     fn refusal(&self) -> HumanInterfaceDeviceError {
         let interface = self.interface.number;
         match self.report_descriptor_bytes {
-            None => HumanInterfaceDeviceError::MissingReportDescriptor { interface },
-            Some(_) => HumanInterfaceDeviceError::MissingInterruptIn { interface },
+            None => HumanInterfaceDeviceError::NoReportDescriptor { interface },
+            Some(_) => HumanInterfaceDeviceError::NoInterruptIn { interface },
         }
     }
 }
@@ -287,8 +287,8 @@ impl Candidate {
 ///
 /// [`HumanInterfaceDeviceError::Descriptor`] for what [`ConfigurationWalk`] refuses. With none
 /// found: the refusal of the last human interface device interface,
-/// [`HumanInterfaceDeviceError::MissingReportDescriptor`] or
-/// [`HumanInterfaceDeviceError::MissingInterruptIn`], else
+/// [`HumanInterfaceDeviceError::NoReportDescriptor`] or
+/// [`HumanInterfaceDeviceError::NoInterruptIn`], else
 /// [`HumanInterfaceDeviceError::NoHumanInterfaceDevice`].
 ///
 /// # Examples
@@ -335,7 +335,7 @@ pub fn find_human_interface_device(
                 });
             }
             WalkedDescriptor::Other(bytes)
-                if bytes.get(1) == Some(&HUMAN_INTERFACE_DEVICE_DESCRIPTOR) =>
+                if bytes.get(1) == Some(&HUMAN_INTERFACE_DEVICE_DESCRIPTOR_TYPE) =>
             {
                 if let Some(reading) = candidate.as_mut() {
                     reading.report_descriptor_bytes = reading
@@ -393,7 +393,7 @@ pub const fn get_report_descriptor(interface: u8, length: u16) -> SetupPacket {
             Recipient::Interface,
         ),
         request: GET_DESCRIPTOR,
-        value: (REPORT_DESCRIPTOR as u16) << 8,
+        value: (REPORT_DESCRIPTOR_TYPE as u16) << 8,
         index: interface as u16,
         length,
     }

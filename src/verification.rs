@@ -8,14 +8,15 @@ use super::descriptor::{
     EndpointDescriptor, INTERFACE, InterfaceDescriptor, Speed, WalkedDescriptor,
     control_packet_size_code,
 };
+use super::device_state::MAXIMUM_BUS_ADDRESS;
 use super::enumeration::verification::{any_enumeration, any_speed};
-use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, MAXIMUM_BUS_ADDRESS, Progress};
+use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, EnumerationProgress};
 use super::hub::{
     CONNECTION_DEBOUNCE_MILLISECONDS, DEBOUNCE_TIMEOUT_MILLISECONDS, HubDescriptor, HubStatus,
     Phase, PortAction, PortChange, PortConnection, PortProgress, PortStatus,
     RESET_POLL_MILLISECONDS, RESET_TIMEOUT_MILLISECONDS, Stage, StatusChange, find_hub,
 };
-use super::request::{SET_BUS_ADDRESS, SetupPacket};
+use super::request::{DeviceStatus, EndpointStatus, SET_BUS_ADDRESS, SetupPacket};
 
 /// Falsification: replayable `falsifications/verification.the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface.patch`
 /// **The typed configuration walk never panics, and pairs each endpoint with the last interface
@@ -424,13 +425,12 @@ fn two_reports_produce_their_events_in_order() {
 #[kani::proof]
 fn the_lights_report_sets_one_bit_for_each_light() {
     let lit: [bool; 5] = kani::any();
-    let [number_lock, capitals_lock, scroll_lock, compose, kana] = lit;
     let lights = Lights {
-        number_lock,
-        capitals_lock,
-        scroll_lock,
-        compose,
-        kana,
+        num_lock: lit[0],
+        caps_lock: lit[1],
+        scroll_lock: lit[2],
+        compose: lit[3],
+        kana: lit[4],
     };
     let [report] = lights.to_le_bytes();
     let bit: u8 = kani::any();
@@ -513,7 +513,7 @@ fn the_enumeration_step_is_total() {
     let len: usize = kani::any();
     kani::assume(len <= reply.len());
     match enumeration.consume(&reply[..len]) {
-        Ok(Progress::Continue(next)) => {
+        Ok(EnumerationProgress::Continue(next)) => {
             assert!(
                 next.rank() > enumeration.rank(),
                 "every step moves the plan on"
@@ -529,7 +529,7 @@ fn the_enumeration_step_is_total() {
             );
             kani::cover!(true, "a step continues");
         }
-        Ok(Progress::Enumerated(device)) => {
+        Ok(EnumerationProgress::Enumerated(device)) => {
             assert!(
                 device.bus_address == enumeration.bus_address(),
                 "the device has the plan's address"
@@ -608,7 +608,7 @@ fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
     let reply: [u8; 20] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= reply.len());
-    if let Ok(Progress::Continue(next)) = enumeration.consume(&reply[..len]) {
+    if let Ok(EnumerationProgress::Continue(next)) = enumeration.consume(&reply[..len]) {
         assert!(
             next.bus_address() == bus_address,
             "a step keeps the address"
@@ -658,6 +658,33 @@ fn a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address(
             enumeration.rank() != 1 || !assignable,
             "the step is taken at SET_ADDRESS for every assignable address"
         ),
+    }
+}
+
+/// Falsification: replayable `falsifications/verification.the_standard_status_parsers_are_total_and_read_only_defined_bits.patch`
+/// **The device status and endpoint status parsers are total**, for every buffer of up to three
+/// bytes the solver can choose. Each accepts a buffer of at least two bytes exactly when it sets
+/// no reserved bit, and reads each flag from its own bit. The third byte is a tail the parsers
+/// must ignore.
+#[kani::proof]
+fn the_standard_status_parsers_are_total_and_read_only_defined_bits() {
+    let bytes: [u8; 3] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let device = DeviceStatus::parse(&bytes[..len]);
+    let endpoint = EndpointStatus::parse(&bytes[..len]);
+    let whole = len >= 2 && bytes[1] == 0;
+    assert!(device.is_ok() == (whole && bytes[0] < 32));
+    assert!(endpoint.is_ok() == (whole && bytes[0] < 2));
+    if let Ok(status) = device {
+        assert!(status.is_self_powered() == (bytes[0] % 2 == 1));
+        assert!(status.is_remote_wakeup_enabled() == (bytes[0] / 2 % 2 == 1));
+        // Not vacuous: a device that may wake the host is read.
+        kani::cover!(status.is_remote_wakeup_enabled());
+    }
+    if let Ok(status) = endpoint {
+        assert!(status.is_halted() == (bytes[0] == 1));
+        kani::cover!(status.is_halted());
     }
 }
 
@@ -820,7 +847,7 @@ fn stage_in_bounds(stage: Stage) -> bool {
 /// counters never overflow, never pass their timeouts and stay whole multiples of their step. A
 /// change bit is cleared only when the port reported it, and every request goes to the plan's own
 /// port. Every wait is at least a millisecond. The port is reset only after a status read showed
-/// a device connected to a powered port. [`PortConnection::new`] and [`PortConnection::changed`]
+/// a device connected to a powered port. [`PortConnection::new`] and [`PortConnection::after_status_change`]
 /// start in bounds, so by induction every run of the plan stays in bounds. The harness does not
 /// prove that a run ends: a hub that reports a new connection during each reset keeps the plan
 /// going, as it should.

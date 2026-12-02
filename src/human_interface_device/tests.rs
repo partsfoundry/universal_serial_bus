@@ -144,19 +144,19 @@ fn an_interface_without_its_class_descriptor_or_endpoint_is_named() {
     no_report[24] = 0x23; // the entry names a physical descriptor instead
     assert_eq!(
         find_human_interface_device(&no_report),
-        Err(HumanInterfaceDeviceError::MissingReportDescriptor { interface: 0 })
+        Err(HumanInterfaceDeviceError::NoReportDescriptor { interface: 0 })
     );
     let mut empty_report = MOUSE_CONFIGURATION;
     empty_report[25] = 0;
     assert_eq!(
         find_human_interface_device(&empty_report),
-        Err(HumanInterfaceDeviceError::MissingReportDescriptor { interface: 0 })
+        Err(HumanInterfaceDeviceError::NoReportDescriptor { interface: 0 })
     );
     let mut out_only = MOUSE_CONFIGURATION;
     out_only[29] = 0x01; // endpoint 1 OUT
     assert_eq!(
         find_human_interface_device(&out_only),
-        Err(HumanInterfaceDeviceError::MissingInterruptIn { interface: 0 })
+        Err(HumanInterfaceDeviceError::NoInterruptIn { interface: 0 })
     );
     let mut alternate = MOUSE_CONFIGURATION;
     alternate[12] = 1; // alternate setting 1, which SET_CONFIGURATION does not select
@@ -705,11 +705,11 @@ fn refusals_print_one_line_naming_their_place() {
         "no human interface device interface in the configuration"
     );
     assert_eq!(
-        HumanInterfaceDeviceError::MissingReportDescriptor { interface: 2 }.to_string(),
+        HumanInterfaceDeviceError::NoReportDescriptor { interface: 2 }.to_string(),
         "human interface device interface 2 names no report descriptor"
     );
     assert_eq!(
-        HumanInterfaceDeviceError::MissingInterruptIn { interface: 3 }.to_string(),
+        HumanInterfaceDeviceError::NoInterruptIn { interface: 3 }.to_string(),
         "human interface device interface 3 has no interrupt in endpoint"
     );
     let inner = DescriptorError::Truncated;

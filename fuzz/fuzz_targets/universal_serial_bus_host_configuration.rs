@@ -90,7 +90,9 @@ fn walk(configuration: &[u8]) {
     if let Ok(storage) = find_mass_storage(configuration) {
         assert!(storage.bulk_in & 0x80 != 0 && storage.bulk_in & 0x0f != 0);
         assert!(storage.bulk_out & 0x80 == 0 && storage.bulk_out & 0x0f != 0);
-        assert!(storage.bulk_in_packet_bytes != 0 && storage.bulk_out_packet_bytes != 0);
+        assert!(
+            storage.bulk_in_maximum_packet_bytes != 0 && storage.bulk_out_maximum_packet_bytes != 0
+        );
     }
     if let Ok(hub) = find_hub(configuration) {
         assert!(hub.endpoint & 0x80 != 0);
@@ -102,11 +104,15 @@ fn walk(configuration: &[u8]) {
         assert!(device.maximum_packet_bytes != 0 && device.report_descriptor_bytes != 0);
     }
     if let Ok(serial) = find_abstract_control_model(configuration) {
-        assert!(serial.notification & 0x80 != 0 && serial.notification & 0x0f != 0);
+        assert!(
+            serial.notification_endpoint & 0x80 != 0 && serial.notification_endpoint & 0x0f != 0
+        );
         assert!(serial.bulk_in & 0x80 != 0 && serial.bulk_in & 0x0f != 0);
         assert!(serial.bulk_out & 0x80 == 0 && serial.bulk_out & 0x0f != 0);
         assert!(serial.protocol <= MAXIMUM_SERIAL_PROTOCOL);
-        assert!(serial.bulk_in_packet_bytes != 0 && serial.bulk_out_packet_bytes != 0);
+        assert!(
+            serial.bulk_in_maximum_packet_bytes != 0 && serial.bulk_out_maximum_packet_bytes != 0
+        );
     }
 }
 

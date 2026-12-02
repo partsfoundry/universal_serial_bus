@@ -7,15 +7,15 @@ Expected to fail: the harness's `"the byte read"` assertion, for a reply byte ab
 describes with its placeholder message for a message formatted at run time.
 
 diff --git a/src/mass_storage.rs b/src/mass_storage.rs
-index 96ba25b..2aee794 100644
+index c93c88d..d2481e7 100644
 --- a/src/mass_storage.rs
 +++ b/src/mass_storage.rs
 @@ -386,7 +386,7 @@ pub fn maximum_logical_unit(reply: &[u8]) -> Result<LogicalUnit, MaximumLogicalU
              received_bytes: reply.len(),
          });
      };
--    LogicalUnit::new(highest).ok_or(MaximumLogicalUnitError::AboveMaximum { highest })
-+    LogicalUnit::new(highest & MAXIMUM_LOGICAL_UNIT).ok_or(MaximumLogicalUnitError::AboveMaximum { highest })
+-    LogicalUnit::new(highest).ok_or(MaximumLogicalUnitError::AboveMaximum {
++    LogicalUnit::new(highest & MAXIMUM_LOGICAL_UNIT).ok_or(MaximumLogicalUnitError::AboveMaximum {
+         maximum_logical_unit: highest,
+     })
  }
- 
- /// **Why a reply to Get Max LUN was refused** (Bulk-Only Transport 1.0 section 3.2).

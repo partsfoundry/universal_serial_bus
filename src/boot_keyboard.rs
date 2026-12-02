@@ -324,17 +324,19 @@ pub const LIGHTS_BYTES: usize = 1;
 /// ```
 /// use universal_serial_bus_host::boot_keyboard::Lights;
 ///
-/// let lights = Lights { capitals_lock: true, ..Lights::default() };
+/// let lights = Lights { caps_lock: true, ..Lights::default() };
 /// assert_eq!(lights.to_le_bytes(), [0x02]);
 /// assert_eq!(Lights::default().to_le_bytes(), [0x00]);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[doc(alias = "LED")]
 pub struct Lights {
-    /// Num Lock, bit 0.
-    pub number_lock: bool,
-    /// Caps Lock, bit 1.
-    pub capitals_lock: bool,
+    /// **Num Lock** (`num_lock`, a light, usage 0x01, HID Usage Tables 1.5 section 11): bit 0.
+    #[doc(alias = "number_lock")]
+    pub num_lock: bool,
+    /// **Caps Lock** (`caps_lock`, a light, usage 0x02, HID Usage Tables 1.5 section 11): bit 1.
+    #[doc(alias = "capitals_lock")]
+    pub caps_lock: bool,
     /// Scroll Lock, bit 2.
     pub scroll_lock: bool,
     /// Compose, bit 3.
@@ -352,12 +354,12 @@ impl Lights {
     /// ```
     /// use universal_serial_bus_host::boot_keyboard::Lights;
     ///
-    /// let lights = Lights { number_lock: true, kana: true, ..Lights::default() };
+    /// let lights = Lights { num_lock: true, kana: true, ..Lights::default() };
     /// assert_eq!(lights.to_le_bytes(), [0x11]);
     /// ```
     pub const fn to_le_bytes(self) -> [u8; LIGHTS_BYTES] {
-        [(self.number_lock as u8)
-            | ((self.capitals_lock as u8) << 1)
+        [(self.num_lock as u8)
+            | ((self.caps_lock as u8) << 1)
             | ((self.scroll_lock as u8) << 2)
             | ((self.compose as u8) << 3)
             | ((self.kana as u8) << 4)]
@@ -927,14 +929,14 @@ mod tests {
         let cases = [
             (
                 Lights {
-                    number_lock: true,
+                    num_lock: true,
                     ..off
                 },
                 0x01,
             ),
             (
                 Lights {
-                    capitals_lock: true,
+                    caps_lock: true,
                     ..off
                 },
                 0x02,

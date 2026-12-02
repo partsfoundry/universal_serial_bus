@@ -12,14 +12,35 @@ const CLASS: u8 = 0x20;
 /// `bmRequestType` bits 4:0 = 1: addressed to an interface.
 const TO_INTERFACE: u8 = 0x01;
 
+/// `GET_STATUS` (USB 2.0 Table 9-4). A class may define its own request of this code, as a hub does
+/// for its ports.
+pub const GET_STATUS: u8 = 0;
+/// `CLEAR_FEATURE` (USB 2.0 Table 9-4), standard or a class's own.
+pub const CLEAR_FEATURE: u8 = 1;
+/// `SET_FEATURE` (USB 2.0 Table 9-4), standard or a class's own.
+pub const SET_FEATURE: u8 = 3;
 /// The request that gives a device its address on the bus, which the specification names
 /// `SET_ADDRESS` (USB 2.0 Table 9-4).
 #[doc(alias = "SET_ADDRESS")]
 pub const SET_BUS_ADDRESS: u8 = 5;
 /// `GET_DESCRIPTOR` (USB 2.0 Table 9-4).
 pub const GET_DESCRIPTOR: u8 = 6;
+/// `GET_CONFIGURATION` (USB 2.0 Table 9-4).
+pub const GET_CONFIGURATION: u8 = 8;
 /// `SET_CONFIGURATION` (USB 2.0 Table 9-4).
 pub const SET_CONFIGURATION: u8 = 9;
+/// `GET_INTERFACE` (USB 2.0 Table 9-4).
+pub const GET_INTERFACE: u8 = 10;
+/// `SET_INTERFACE` (USB 2.0 Table 9-4).
+pub const SET_INTERFACE: u8 = 11;
+
+/// The feature selector `ENDPOINT_HALT` (USB 2.0 Table 9-6).
+const ENDPOINT_HALT_SELECTOR: u16 = 0;
+/// The feature selector `DEVICE_REMOTE_WAKEUP` (USB 2.0 Table 9-6).
+const DEVICE_REMOTE_WAKEUP_SELECTOR: u16 = 1;
+
+/// How many bytes the reply to a standard `GET_STATUS` holds (USB 2.0 section 9.4.5).
+pub const STANDARD_STATUS_BYTES: usize = 2;
 
 /// Which way a request's data stage flows: bit 7 of `bmRequestType` (USB 2.0 Table 9-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,6 +333,221 @@ impl SetupPacket {
         }
     }
 
+    /// `GET_CONFIGURATION` (USB 2.0 section 9.4.2): the device answers one byte, the
+    /// `bConfigurationValue` it is in, or zero when it is not configured.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// assert_eq!(SetupPacket::get_configuration().to_le_bytes(), [0x80, 8, 0, 0, 0, 0, 1, 0]);
+    /// ```
+    pub const fn get_configuration() -> SetupPacket {
+        SetupPacket::standard(
+            Direction::DeviceToHost,
+            Recipient::Device,
+            GET_CONFIGURATION,
+            0,
+            0,
+            1,
+        )
+    }
+
+    /// `SET_INTERFACE`: select `alternate_setting` of `interface` (USB 2.0 section 9.4.10). Every
+    /// endpoint of the interface starts again at data toggle 0, so the host resets its own
+    /// toggles too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// assert_eq!(SetupPacket::set_interface(2, 1).to_le_bytes(), [1, 11, 1, 0, 2, 0, 0, 0]);
+    /// ```
+    pub const fn set_interface(interface: u8, alternate_setting: u8) -> SetupPacket {
+        SetupPacket::standard(
+            Direction::HostToDevice,
+            Recipient::Interface,
+            SET_INTERFACE,
+            alternate_setting as u16,
+            interface,
+            0,
+        )
+    }
+
+    /// `GET_INTERFACE` (USB 2.0 section 9.4.4): the device answers one byte, the alternate setting
+    /// selected for `interface`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// assert_eq!(SetupPacket::get_interface(2).to_le_bytes(), [0x81, 10, 0, 0, 2, 0, 1, 0]);
+    /// ```
+    pub const fn get_interface(interface: u8) -> SetupPacket {
+        SetupPacket::standard(
+            Direction::DeviceToHost,
+            Recipient::Interface,
+            GET_INTERFACE,
+            0,
+            interface,
+            1,
+        )
+    }
+
+    /// `GET_STATUS` of the device (USB 2.0 section 9.4.5): two bytes that [`DeviceStatus::parse`]
+    /// reads.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// assert_eq!(SetupPacket::get_device_status().to_le_bytes(), [0x80, 0, 0, 0, 0, 0, 2, 0]);
+    /// ```
+    pub const fn get_device_status() -> SetupPacket {
+        SetupPacket::standard(
+            Direction::DeviceToHost,
+            Recipient::Device,
+            GET_STATUS,
+            0,
+            0,
+            STANDARD_STATUS_BYTES as u16,
+        )
+    }
+
+    /// `GET_STATUS` of the endpoint whose `bEndpointAddress` is `endpoint` (USB 2.0 section
+    /// 9.4.5): two bytes that [`EndpointStatus::parse`] reads.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// let packet = SetupPacket::get_endpoint_status(0x81);
+    /// assert_eq!(packet.to_le_bytes(), [0x82, 0, 0, 0, 0x81, 0, 2, 0]);
+    /// ```
+    pub const fn get_endpoint_status(endpoint: u8) -> SetupPacket {
+        SetupPacket::standard(
+            Direction::DeviceToHost,
+            Recipient::Endpoint,
+            GET_STATUS,
+            0,
+            endpoint,
+            STANDARD_STATUS_BYTES as u16,
+        )
+    }
+
+    /// `CLEAR_FEATURE` of `ENDPOINT_HALT` on the endpoint whose `bEndpointAddress` is `endpoint`
+    /// (USB 2.0 section 9.4.1): a stalled endpoint answers again. The endpoint starts again at
+    /// data toggle 0 even if it was not halted (section 9.4.5), so the host resets its own toggle
+    /// too.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// let packet = SetupPacket::clear_endpoint_halt(0x81);
+    /// assert_eq!(packet.to_le_bytes(), [2, 1, 0, 0, 0x81, 0, 0, 0]);
+    /// ```
+    pub const fn clear_endpoint_halt(endpoint: u8) -> SetupPacket {
+        SetupPacket::standard(
+            Direction::HostToDevice,
+            Recipient::Endpoint,
+            CLEAR_FEATURE,
+            ENDPOINT_HALT_SELECTOR,
+            endpoint,
+            0,
+        )
+    }
+
+    /// `SET_FEATURE` of `ENDPOINT_HALT` on the endpoint whose `bEndpointAddress` is `endpoint`
+    /// (USB 2.0 section 9.4.9): the endpoint stalls until the halt is cleared.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// let packet = SetupPacket::set_endpoint_halt(0x02);
+    /// assert_eq!(packet.to_le_bytes(), [2, 3, 0, 0, 2, 0, 0, 0]);
+    /// ```
+    pub const fn set_endpoint_halt(endpoint: u8) -> SetupPacket {
+        SetupPacket::standard(
+            Direction::HostToDevice,
+            Recipient::Endpoint,
+            SET_FEATURE,
+            ENDPOINT_HALT_SELECTOR,
+            endpoint,
+            0,
+        )
+    }
+
+    /// `CLEAR_FEATURE` of `DEVICE_REMOTE_WAKEUP` (USB 2.0 section 9.4.1): the device may no longer
+    /// wake a suspended host.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// assert_eq!(SetupPacket::clear_remote_wakeup().to_le_bytes(), [0, 1, 1, 0, 0, 0, 0, 0]);
+    /// ```
+    pub const fn clear_remote_wakeup() -> SetupPacket {
+        SetupPacket::standard(
+            Direction::HostToDevice,
+            Recipient::Device,
+            CLEAR_FEATURE,
+            DEVICE_REMOTE_WAKEUP_SELECTOR,
+            0,
+            0,
+        )
+    }
+
+    /// `SET_FEATURE` of `DEVICE_REMOTE_WAKEUP` (USB 2.0 section 9.4.9): the device may wake a
+    /// suspended host. Only a device whose configuration reports remote wakeup in its attributes
+    /// takes it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::SetupPacket;
+    ///
+    /// assert_eq!(SetupPacket::set_remote_wakeup().to_le_bytes(), [0, 3, 1, 0, 0, 0, 0, 0]);
+    /// ```
+    pub const fn set_remote_wakeup() -> SetupPacket {
+        SetupPacket::standard(
+            Direction::HostToDevice,
+            Recipient::Device,
+            SET_FEATURE,
+            DEVICE_REMOTE_WAKEUP_SELECTOR,
+            0,
+            0,
+        )
+    }
+
+    /// A standard request whose `wIndex` names an interface or endpoint in its low byte, or is
+    /// zero.
+    const fn standard(
+        direction: Direction,
+        recipient: Recipient,
+        request: u8,
+        value: u16,
+        index: u8,
+        length: u16,
+    ) -> SetupPacket {
+        SetupPacket {
+            request_type: RequestType::new(direction, RequestKind::Standard, recipient),
+            request,
+            value,
+            index: index as u16,
+            length,
+        }
+    }
+
     /// Whether a data stage, if there is one, flows device to host.
     ///
     /// # Examples
@@ -414,6 +650,174 @@ impl From<SetupPacket> for [u8; SETUP_PACKET_BYTES] {
     /// The packet's bytes on the wire, as [`SetupPacket::to_le_bytes`] gives them.
     fn from(packet: SetupPacket) -> [u8; SETUP_PACKET_BYTES] {
         packet.to_le_bytes()
+    }
+}
+
+/// **Why a reply to a standard `GET_STATUS` was refused**, from [`DeviceStatus::parse`] and
+/// [`EndpointStatus::parse`].
+///
+/// A later release may add a refusal, or a field to one, so a `match` on it ends in a wildcard
+/// arm and a pattern on a variant's fields ends in `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StandardStatusError {
+    /// The reply is shorter than its two bytes.
+    #[non_exhaustive]
+    Truncated {
+        /// How many bytes arrived.
+        received_bytes: usize,
+    },
+    /// The reply sets a bit the specification reserves.
+    #[non_exhaustive]
+    ReservedBits {
+        /// The status word as the device sent it.
+        status: u16,
+    },
+}
+
+/// One line in lower case with no closing period, naming the field a variant carries.
+impl core::fmt::Display for StandardStatusError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Truncated { received_bytes } => write!(
+                f,
+                "status reply of {received_bytes} bytes is shorter than its two bytes"
+            ),
+            Self::ReservedBits { status } => {
+                write!(f, "status reply sets reserved bits: {status:#06x}")
+            }
+        }
+    }
+}
+
+/// Neither variant wraps another refusal, so `source` is `None`.
+impl core::error::Error for StandardStatusError {}
+
+/// Read the status word and refuse a bit outside `defined`.
+fn status_word(bytes: &[u8], defined: u16) -> Result<u16, StandardStatusError> {
+    let Some(&[low, high]) = bytes.first_chunk::<STANDARD_STATUS_BYTES>() else {
+        return Err(StandardStatusError::Truncated {
+            received_bytes: bytes.len(),
+        });
+    };
+    let status = u16::from_le_bytes([low, high]);
+    if status & !defined != 0 {
+        return Err(StandardStatusError::ReservedBits { status });
+    }
+    Ok(status)
+}
+
+/// **A device's status**, the reply to [`SetupPacket::get_device_status`] (USB 2.0 Figure 9-4).
+/// Only [`DeviceStatus::parse`] builds one, so no reserved bit is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceStatus(u16);
+
+impl DeviceStatus {
+    /// Parse the two bytes of the reply. A longer buffer is accepted and its tail ignored. Bits 2
+    /// to 4 are accepted, and [`DeviceStatus::status_word`] holds them: USB 2.0 reserves them, and
+    /// USB 3.2 section 9.4.5 defines them as the enables of link states U1 and U2 and of latency
+    /// tolerance messages.
+    ///
+    /// # Errors
+    ///
+    /// [`StandardStatusError::Truncated`] when `bytes` holds fewer than [`STANDARD_STATUS_BYTES`]
+    /// bytes, and [`StandardStatusError::ReservedBits`] when the status sets a bit above 4.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::{DeviceStatus, StandardStatusError};
+    ///
+    /// # fn main() -> Result<(), StandardStatusError> {
+    /// let status = DeviceStatus::parse(&[0x01, 0x00])?;
+    /// assert!(status.is_self_powered() && !status.is_remote_wakeup_enabled());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn parse(bytes: &[u8]) -> Result<DeviceStatus, StandardStatusError> {
+        Ok(DeviceStatus(status_word(bytes, 0x001f)?))
+    }
+
+    /// Whether the device now runs on its own power supply (bit 0).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::DeviceStatus;
+    ///
+    /// assert!(DeviceStatus::parse(&[0x01, 0]).unwrap().is_self_powered());
+    /// ```
+    pub const fn is_self_powered(&self) -> bool {
+        self.0 & 0x1 != 0
+    }
+
+    /// Whether the device may wake a suspended host (bit 1), as
+    /// [`SetupPacket::set_remote_wakeup`] sets it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::DeviceStatus;
+    ///
+    /// assert!(DeviceStatus::parse(&[0x02, 0]).unwrap().is_remote_wakeup_enabled());
+    /// ```
+    pub const fn is_remote_wakeup_enabled(&self) -> bool {
+        self.0 & 0x2 != 0
+    }
+
+    /// The whole status word, as the device sent it. No bit above 4 is set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::DeviceStatus;
+    ///
+    /// assert_eq!(DeviceStatus::parse(&[0x1c, 0]).unwrap().status_word(), 0x001c);
+    /// ```
+    pub const fn status_word(&self) -> u16 {
+        self.0
+    }
+}
+
+/// **An endpoint's status**, the reply to [`SetupPacket::get_endpoint_status`] (USB 2.0 Figure
+/// 9-6). Only [`EndpointStatus::parse`] builds one, so no reserved bit is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointStatus(u16);
+
+impl EndpointStatus {
+    /// Parse the two bytes of the reply. A longer buffer is accepted and its tail ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`StandardStatusError::Truncated`] when `bytes` holds fewer than [`STANDARD_STATUS_BYTES`]
+    /// bytes, and [`StandardStatusError::ReservedBits`] when the status sets a bit above 0.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::{EndpointStatus, StandardStatusError};
+    ///
+    /// # fn main() -> Result<(), StandardStatusError> {
+    /// assert!(EndpointStatus::parse(&[0x01, 0x00])?.is_halted());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn parse(bytes: &[u8]) -> Result<EndpointStatus, StandardStatusError> {
+        Ok(EndpointStatus(status_word(bytes, 0x0001)?))
+    }
+
+    /// Whether the endpoint is halted (bit 0): it stalls until
+    /// [`SetupPacket::clear_endpoint_halt`] clears it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::request::EndpointStatus;
+    ///
+    /// assert!(!EndpointStatus::parse(&[0, 0]).unwrap().is_halted());
+    /// ```
+    pub const fn is_halted(&self) -> bool {
+        self.0 & 0x1 != 0
     }
 }
 
@@ -529,5 +933,98 @@ mod tests {
         let mut reserved = bytes;
         reserved[0] = 0x60;
         assert_eq!(SetupPacket::parse(&reserved), None);
+    }
+
+    /// A halt is cleared and set on the endpoint its address names, and remote wakeup on the
+    /// device, with no data stage.
+    #[test]
+    fn a_feature_is_set_and_cleared_where_it_belongs() {
+        for (packet, bytes) in [
+            (
+                SetupPacket::clear_endpoint_halt(0x82),
+                [0x02, 1, 0, 0, 0x82, 0, 0, 0],
+            ),
+            (
+                SetupPacket::set_endpoint_halt(0x03),
+                [0x02, 3, 0, 0, 0x03, 0, 0, 0],
+            ),
+            (SetupPacket::clear_remote_wakeup(), [0, 1, 1, 0, 0, 0, 0, 0]),
+            (SetupPacket::set_remote_wakeup(), [0, 3, 1, 0, 0, 0, 0, 0]),
+            (
+                SetupPacket::set_interface(0x12, 0x34),
+                [0x01, 11, 0x34, 0, 0x12, 0, 0, 0],
+            ),
+        ] {
+            assert_eq!(packet.to_le_bytes(), bytes);
+            assert!(!packet.is_device_to_host());
+        }
+    }
+
+    /// Each question carries its recipient in `wIndex` and asks for exactly its reply.
+    #[test]
+    fn a_state_is_asked_of_its_recipient() {
+        for (packet, bytes) in [
+            (
+                SetupPacket::get_configuration(),
+                [0x80, 8, 0, 0, 0, 0, 1, 0],
+            ),
+            (
+                SetupPacket::get_interface(0x12),
+                [0x81, 10, 0, 0, 0x12, 0, 1, 0],
+            ),
+            (
+                SetupPacket::get_device_status(),
+                [0x80, 0, 0, 0, 0, 0, 2, 0],
+            ),
+            (
+                SetupPacket::get_endpoint_status(0x82),
+                [0x82, 0, 0, 0, 0x82, 0, 2, 0],
+            ),
+        ] {
+            assert_eq!(packet.to_le_bytes(), bytes);
+            assert!(packet.is_device_to_host());
+        }
+    }
+
+    /// Every status word is read by its defined bits or refused, and so is a short reply.
+    #[test]
+    fn a_status_reply_is_read_or_refused() {
+        for word in 0..=u16::MAX {
+            let bytes = word.to_le_bytes();
+            let refused = StandardStatusError::ReservedBits { status: word };
+            match DeviceStatus::parse(&bytes) {
+                Ok(status) => {
+                    assert!(word <= 0x1f);
+                    assert_eq!(status.status_word(), word);
+                    assert_eq!(status.is_self_powered(), word % 2 == 1);
+                    assert_eq!(status.is_remote_wakeup_enabled(), word / 2 % 2 == 1);
+                }
+                Err(error) => assert!(word > 0x1f && error == refused),
+            }
+            match EndpointStatus::parse(&bytes) {
+                Ok(status) => assert!(word <= 1 && status.is_halted() == (word == 1)),
+                Err(error) => assert!(word > 1 && error == refused),
+            }
+        }
+        let short = StandardStatusError::Truncated { received_bytes: 1 };
+        assert_eq!(DeviceStatus::parse(&[1]), Err(short));
+        assert_eq!(EndpointStatus::parse(&[1]), Err(short));
+        assert!(DeviceStatus::parse(&[1, 0, 0xff]).is_ok());
+        assert!(EndpointStatus::parse(&[1, 0, 0xff]).is_ok());
+    }
+
+    /// Each refusal prints what arrived.
+    #[test]
+    fn a_status_refusal_prints_what_arrived() {
+        extern crate std;
+        use std::string::ToString;
+        assert_eq!(
+            StandardStatusError::Truncated { received_bytes: 1 }.to_string(),
+            "status reply of 1 bytes is shorter than its two bytes"
+        );
+        assert_eq!(
+            StandardStatusError::ReservedBits { status: 0x0100 }.to_string(),
+            "status reply sets reserved bits: 0x0100"
+        );
     }
 }

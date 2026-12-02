@@ -2,7 +2,7 @@
 //!
 //! A hub is a device of class 9 whose ports other devices plug into. A host learns how many ports
 //! it has from the hub descriptor ([`HubDescriptor`]), powers and resets each port with the class
-//! requests [`set_port_feature`] and [`clear_port_feature`], and reads each port's state with
+//! requests [`set_port_power`] and [`set_port_reset`], and reads each port's state with
 //! [`get_port_status`] ([`PortStatus`]). It does not poll every port: the hub's one interrupt `IN`
 //! endpoint, the status change endpoint, sends a bitmap of the ports whose state changed
 //! ([`HubDescriptor::status_changes`]), and the host reads only those. Each change bit stays set
@@ -38,7 +38,10 @@ use core::num::NonZeroU8;
 use crate::descriptor::{
     ConfigurationWalk, DescriptorError, Speed, TransferType, WalkedDescriptor,
 };
-use crate::request::{Direction, GET_DESCRIPTOR, Recipient, RequestKind, RequestType, SetupPacket};
+use crate::request::{
+    CLEAR_FEATURE, Direction, GET_DESCRIPTOR, GET_STATUS, Recipient, RequestKind, RequestType,
+    SET_FEATURE, SetupPacket,
+};
 
 /// The hub class code (USB 2.0 section 11.23.1): `bDeviceClass` of a hub's device descriptor and
 /// `bInterfaceClass` of its interface.
@@ -69,17 +72,11 @@ pub const HUB_DESCRIPTOR_HEADER_BYTES: usize = 7;
 /// The most bytes a hub descriptor can hold (USB 2.0 Table 11-13): the header, then two bitmaps
 /// of 32 bytes each for a hub of 255 ports. A host that asks for this many with
 /// [`get_hub_descriptor`] gets the whole descriptor of any hub in one request.
-pub const HUB_DESCRIPTOR_MAXIMUM_BYTES: u16 = 7 + 32 + 32;
+pub const MAXIMUM_HUB_DESCRIPTOR_BYTES: u16 = 7 + 32 + 32;
 /// How many bytes a hub's or a port's `GET_STATUS` reply holds (USB 2.0 sections 11.24.2.6 and
 /// 11.24.2.7): the status word, then the change word.
 pub const STATUS_BYTES: usize = 4;
 
-/// The class request `GET_STATUS` (USB 2.0 Table 11-16).
-pub const GET_STATUS: u8 = 0;
-/// The class request `CLEAR_FEATURE` (USB 2.0 Table 11-16).
-pub const CLEAR_FEATURE: u8 = 1;
-/// The class request `SET_FEATURE` (USB 2.0 Table 11-16).
-pub const SET_FEATURE: u8 = 3;
 /// The class request `CLEAR_TT_BUFFER` (USB 2.0 Table 11-16, section 11.24.2.3), named for the
 /// transaction translator step this crate leaves for later. No function here builds it.
 #[doc(alias = "CLEAR_TT_BUFFER")]
@@ -294,8 +291,8 @@ pub struct Hub {
     pub interface: u8,
     /// `bInterfaceProtocol` at alternate setting 0: [`PROTOCOL_FULL_SPEED_HUB`] or
     /// [`PROTOCOL_SINGLE_TRANSACTION_TRANSLATOR`]. A hub with a translator per port offers
-    /// [`PROTOCOL_MULTIPLE_TRANSACTION_TRANSLATORS`] at alternate setting 1, which this crate does
-    /// not select.
+    /// [`PROTOCOL_MULTIPLE_TRANSACTION_TRANSLATORS`] at alternate setting 1, which
+    /// [`SetupPacket::set_interface`] selects and this crate does not choose.
     pub protocol: u8,
     /// The status change endpoint's number and direction (`0x81` for endpoint 1 `IN`). The
     /// reserved bits 6:4 of `bEndpointAddress` are cleared.
@@ -1040,6 +1037,34 @@ impl PortStatus {
             .into_iter()
             .filter(move |change| port.has_changed(*change))
     }
+
+    /// The whole status word, `wPortStatus`, as the hub sent it. No reserved bit is set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::hub::PortStatus;
+    ///
+    /// assert_eq!(PortStatus::parse(&[0x03, 0x01, 0x10, 0x00]).unwrap().status_word(), 0x0103);
+    /// ```
+    #[doc(alias = "wPortStatus")]
+    pub const fn status_word(&self) -> u16 {
+        self.status
+    }
+
+    /// The whole change word, `wPortChange`, as the hub sent it. No reserved bit is set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::hub::PortStatus;
+    ///
+    /// assert_eq!(PortStatus::parse(&[0x03, 0x01, 0x10, 0x00]).unwrap().change_word(), 0x0010);
+    /// ```
+    #[doc(alias = "wPortChange")]
+    pub const fn change_word(&self) -> u16 {
+        self.change
+    }
 }
 
 /// **A change bit of the hub itself** (USB 2.0 Table 11-20): each stays set until the host clears
@@ -1137,36 +1162,46 @@ impl HubStatus {
     pub const fn has_changed(&self, change: HubChange) -> bool {
         self.change & (1 << change.selector()) != 0
     }
-}
 
-/// **A port feature the host sets or clears** (USB 2.0 Table 11-17), with [`set_port_feature`] and
-/// [`clear_port_feature`]. A change bit is cleared with [`clear_port_change`] instead. A later
-/// release may add the test and indicator features, which carry a second selector, so a `match` on
-/// it ends in a wildcard arm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PortFeature {
-    /// `PORT_ENABLE`, selector 1: cleared to disable the port. Only a reset enables one.
-    Enable,
-    /// `PORT_SUSPEND`, selector 2: set to suspend the port, cleared to resume it.
-    Suspend,
-    /// `PORT_RESET`, selector 4: set to reset the port, which enables it when it ends.
-    Reset,
-    /// `PORT_POWER`, selector 8: set to power the port, cleared to turn it off.
-    Power,
-}
+    /// The whole status word, `wHubStatus`, as the hub sent it. No reserved bit is set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::hub::HubStatus;
+    ///
+    /// assert_eq!(HubStatus::parse(&[0x02, 0x00, 0x01, 0x00]).unwrap().status_word(), 0x0002);
+    /// ```
+    #[doc(alias = "wHubStatus")]
+    pub const fn status_word(&self) -> u16 {
+        self.status
+    }
 
-impl PortFeature {
-    /// The feature selector (USB 2.0 Table 11-17).
-    const fn selector(self) -> u16 {
-        match self {
-            PortFeature::Enable => 1,
-            PortFeature::Suspend => 2,
-            PortFeature::Reset => 4,
-            PortFeature::Power => 8,
-        }
+    /// The whole change word, `wHubChange`, as the hub sent it. No reserved bit is set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::hub::HubStatus;
+    ///
+    /// assert_eq!(HubStatus::parse(&[0x02, 0x00, 0x01, 0x00]).unwrap().change_word(), 0x0001);
+    /// ```
+    #[doc(alias = "wHubChange")]
+    pub const fn change_word(&self) -> u16 {
+        self.change
     }
 }
+
+/// The feature selector `PORT_ENABLE` (USB 2.0 Table 11-17), which a host only clears: a reset
+/// enables a port.
+const PORT_ENABLE_SELECTOR: u16 = 1;
+/// The feature selector `PORT_SUSPEND` (USB 2.0 Table 11-17).
+const PORT_SUSPEND_SELECTOR: u16 = 2;
+/// The feature selector `PORT_RESET` (USB 2.0 Table 11-17), which a host only sets: the hub clears
+/// it when the reset ends.
+const PORT_RESET_SELECTOR: u16 = 4;
+/// The feature selector `PORT_POWER` (USB 2.0 Table 11-17).
+const PORT_POWER_SELECTOR: u16 = 8;
 
 /// The `bmRequestType` of a class request to the hub: device to host or host to device, class,
 /// to the device.
@@ -1183,7 +1218,7 @@ const fn to_port(direction: Direction) -> RequestType {
 /// **`GetHubDescriptor`, at most `length` bytes** (USB 2.0 section 11.24.2.5): the hub class's own
 /// `GET_DESCRIPTOR`, sent to the device as a class request with the hub descriptor's type in
 /// `wValue`. A hub answers with fewer bytes when its descriptor is shorter, and
-/// [`HUB_DESCRIPTOR_MAXIMUM_BYTES`] holds the descriptor of any hub.
+/// [`MAXIMUM_HUB_DESCRIPTOR_BYTES`] holds the descriptor of any hub.
 ///
 /// # Examples
 ///
@@ -1268,53 +1303,135 @@ pub const fn get_port_status(port: NonZeroU8) -> SetupPacket {
     }
 }
 
-/// **`SetPortFeature` of `feature` on `port`** (USB 2.0 section 11.24.2.13): powers, resets or
-/// suspends the port.
-///
-/// # Examples
-///
-/// Power port 1, then reset it:
-///
-/// ```
-/// use core::num::NonZeroU8;
-/// use universal_serial_bus_host::hub::{PortFeature, set_port_feature};
-///
-/// let port = NonZeroU8::new(1).unwrap();
-/// assert_eq!(set_port_feature(port, PortFeature::Power).to_le_bytes(), [0x23, 3, 8, 0, 1, 0, 0, 0]);
-/// assert_eq!(set_port_feature(port, PortFeature::Reset).to_le_bytes(), [0x23, 3, 4, 0, 1, 0, 0, 0]);
-/// ```
-#[doc(alias = "SetPortFeature")]
-pub const fn set_port_feature(port: NonZeroU8, feature: PortFeature) -> SetupPacket {
+/// `SetPortFeature` of `selector` on `port`. Private, so that each defined pair of request and
+/// feature has its own function and no other pair can be built.
+const fn set_port_feature(port: NonZeroU8, selector: u16) -> SetupPacket {
     SetupPacket {
         request_type: to_port(Direction::HostToDevice),
         request: SET_FEATURE,
-        value: feature.selector(),
+        value: selector,
         index: port.get() as u16,
         length: 0,
     }
 }
 
-/// **`ClearPortFeature` of `feature` on `port`** (USB 2.0 section 11.24.2.2): disables, resumes or
-/// turns off the port.
+/// `ClearPortFeature` of `selector` on `port`, private as [`set_port_feature`] is.
+const fn clear_port_feature(port: NonZeroU8, selector: u16) -> SetupPacket {
+    SetupPacket {
+        request_type: to_port(Direction::HostToDevice),
+        request: CLEAR_FEATURE,
+        value: selector,
+        index: port.get() as u16,
+        length: 0,
+    }
+}
+
+/// **`SetPortFeature(PORT_POWER)` on `port`** (USB 2.0 section 11.24.2.13): powers the port.
+/// [`power_on_every_port`] builds it for every port of a hub.
 ///
 /// # Examples
 ///
 /// ```
 /// use core::num::NonZeroU8;
-/// use universal_serial_bus_host::hub::{PortFeature, clear_port_feature};
+/// use universal_serial_bus_host::hub::set_port_power;
 ///
 /// let port = NonZeroU8::new(2).unwrap();
-/// assert_eq!(clear_port_feature(port, PortFeature::Enable).to_le_bytes(), [0x23, 1, 1, 0, 2, 0, 0, 0]);
+/// assert_eq!(set_port_power(port).to_le_bytes(), [0x23, 3, 8, 0, 2, 0, 0, 0]);
+/// ```
+#[doc(alias = "SetPortFeature")]
+#[doc(alias = "PORT_POWER")]
+pub const fn set_port_power(port: NonZeroU8) -> SetupPacket {
+    set_port_feature(port, PORT_POWER_SELECTOR)
+}
+
+/// **`ClearPortFeature(PORT_POWER)` on `port`** (USB 2.0 section 11.24.2.2): turns the port's
+/// power off.
+///
+/// # Examples
+///
+/// ```
+/// use core::num::NonZeroU8;
+/// use universal_serial_bus_host::hub::clear_port_power;
+///
+/// let port = NonZeroU8::new(2).unwrap();
+/// assert_eq!(clear_port_power(port).to_le_bytes(), [0x23, 1, 8, 0, 2, 0, 0, 0]);
 /// ```
 #[doc(alias = "ClearPortFeature")]
-pub const fn clear_port_feature(port: NonZeroU8, feature: PortFeature) -> SetupPacket {
-    SetupPacket {
-        request_type: to_port(Direction::HostToDevice),
-        request: CLEAR_FEATURE,
-        value: feature.selector(),
-        index: port.get() as u16,
-        length: 0,
-    }
+#[doc(alias = "PORT_POWER")]
+pub const fn clear_port_power(port: NonZeroU8) -> SetupPacket {
+    clear_port_feature(port, PORT_POWER_SELECTOR)
+}
+
+/// **`SetPortFeature(PORT_RESET)` on `port`** (USB 2.0 section 11.24.2.13): resets the port,
+/// which enables it when the reset ends. Nothing clears it: the hub does.
+///
+/// # Examples
+///
+/// ```
+/// use core::num::NonZeroU8;
+/// use universal_serial_bus_host::hub::set_port_reset;
+///
+/// let port = NonZeroU8::new(2).unwrap();
+/// assert_eq!(set_port_reset(port).to_le_bytes(), [0x23, 3, 4, 0, 2, 0, 0, 0]);
+/// ```
+#[doc(alias = "SetPortFeature")]
+#[doc(alias = "PORT_RESET")]
+pub const fn set_port_reset(port: NonZeroU8) -> SetupPacket {
+    set_port_feature(port, PORT_RESET_SELECTOR)
+}
+
+/// **`ClearPortFeature(PORT_ENABLE)` on `port`** (USB 2.0 section 11.24.2.2): disables the
+/// port. Nothing sets it: only a reset enables a port.
+///
+/// # Examples
+///
+/// ```
+/// use core::num::NonZeroU8;
+/// use universal_serial_bus_host::hub::clear_port_enable;
+///
+/// let port = NonZeroU8::new(2).unwrap();
+/// assert_eq!(clear_port_enable(port).to_le_bytes(), [0x23, 1, 1, 0, 2, 0, 0, 0]);
+/// ```
+#[doc(alias = "ClearPortFeature")]
+#[doc(alias = "PORT_ENABLE")]
+pub const fn clear_port_enable(port: NonZeroU8) -> SetupPacket {
+    clear_port_feature(port, PORT_ENABLE_SELECTOR)
+}
+
+/// **`SetPortFeature(PORT_SUSPEND)` on `port`** (USB 2.0 section 11.24.2.13): suspends the
+/// port.
+///
+/// # Examples
+///
+/// ```
+/// use core::num::NonZeroU8;
+/// use universal_serial_bus_host::hub::set_port_suspend;
+///
+/// let port = NonZeroU8::new(2).unwrap();
+/// assert_eq!(set_port_suspend(port).to_le_bytes(), [0x23, 3, 2, 0, 2, 0, 0, 0]);
+/// ```
+#[doc(alias = "SetPortFeature")]
+#[doc(alias = "PORT_SUSPEND")]
+pub const fn set_port_suspend(port: NonZeroU8) -> SetupPacket {
+    set_port_feature(port, PORT_SUSPEND_SELECTOR)
+}
+
+/// **`ClearPortFeature(PORT_SUSPEND)` on `port`** (USB 2.0 section 11.24.2.2): resumes the
+/// port, which reports [`PortChange::Suspend`] when the resume ends.
+///
+/// # Examples
+///
+/// ```
+/// use core::num::NonZeroU8;
+/// use universal_serial_bus_host::hub::clear_port_suspend;
+///
+/// let port = NonZeroU8::new(2).unwrap();
+/// assert_eq!(clear_port_suspend(port).to_le_bytes(), [0x23, 1, 2, 0, 2, 0, 0, 0]);
+/// ```
+#[doc(alias = "ClearPortFeature")]
+#[doc(alias = "PORT_SUSPEND")]
+pub const fn clear_port_suspend(port: NonZeroU8) -> SetupPacket {
+    clear_port_feature(port, PORT_SUSPEND_SELECTOR)
 }
 
 /// **`ClearPortFeature` of a change bit on `port`** (USB 2.0 section 11.24.2.2): acknowledges
@@ -1333,13 +1450,7 @@ pub const fn clear_port_feature(port: NonZeroU8, feature: PortFeature) -> SetupP
 /// ```
 #[doc(alias = "ClearPortFeature")]
 pub const fn clear_port_change(port: NonZeroU8, change: PortChange) -> SetupPacket {
-    SetupPacket {
-        request_type: to_port(Direction::HostToDevice),
-        request: CLEAR_FEATURE,
-        value: change.selector(),
-        index: port.get() as u16,
-        length: 0,
-    }
+    clear_port_feature(port, change.selector())
 }
 
 /// **How long a connection must hold still before the host resets the port**: 100 milliseconds,
@@ -1399,7 +1510,7 @@ pub fn power_on_every_port(
 ) -> impl Iterator<Item = SetupPacket> + use<> {
     (1..=descriptor.ports)
         .filter_map(NonZeroU8::new)
-        .map(|port| set_port_feature(port, PortFeature::Power))
+        .map(set_port_power)
 }
 
 /// **What [`PortConnection::next_action`] asks the host to do.**
@@ -1429,7 +1540,7 @@ pub enum PortProgress {
     Continue(PortConnection),
     /// The port is reset and enabled and the reset recovery time has passed: a device at `speed`
     /// answers at address 0, and the host enumerates it. A plan started with
-    /// [`PortConnection::changed`] ends here only after a connection change, so a device the host
+    /// [`PortConnection::after_status_change`] ends here only after a connection change, so a device the host
     /// had on this port is gone and the host tears it down first.
     Enabled {
         /// The device's speed, as the port's status reports it.
@@ -1461,8 +1572,8 @@ pub enum PortProgress {
 /// changed as a reset ended and the debounce that followed never held still. After
 /// [`PortConnectionError::NotEnabled`] read while `PORT_RESET` still showed the port resetting,
 /// the hub may yet enable it. After any of the three, before the host resets another port, it
-/// disables this one with [`clear_port_feature`] and [`PortFeature::Enable`]. To try the port
-/// again, the host starts a new plan with [`PortConnection::new`].
+/// disables this one with [`clear_port_enable`]. To try the port again, the host starts a new plan
+/// with [`PortConnection::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PortConnectionError {
@@ -1560,7 +1671,7 @@ pub(crate) enum Stage {
 /// that has ended cannot be driven further. Every request it builds goes to its own port.
 ///
 /// Start one with [`PortConnection::new`] for each port after the hub is powered on, and with
-/// [`PortConnection::changed`] for each port the status change endpoint names
+/// [`PortConnection::after_status_change`] for each port the status change endpoint names
 /// ([`HubDescriptor::status_changes`]). Only one device may answer at address 0 at a time, so a
 /// host brings up one port and enumerates its device to the end of `SET_ADDRESS` before it resets
 /// the next. [`PortConnection::next_action`] shows the host's loop.
@@ -1591,7 +1702,7 @@ impl PortConnection {
     /// The plan for `port` after the status change endpoint named it: read and clear its
     /// changes, then bring it up if the connection changed, or report
     /// [`PortProgress::OtherChange`] if not.
-    pub const fn changed(port: NonZeroU8) -> PortConnection {
+    pub const fn after_status_change(port: NonZeroU8) -> PortConnection {
         PortConnection {
             port,
             stage: Stage::ReadStatus(Phase::Changed),
@@ -1648,7 +1759,7 @@ impl PortConnection {
                 PortAction::Request(clear_port_change(self.port, lowest_change(pending)))
             }
             Stage::Wait { milliseconds, .. } => PortAction::Wait { milliseconds },
-            Stage::Reset => PortAction::Request(set_port_feature(self.port, PortFeature::Reset)),
+            Stage::Reset => PortAction::Request(set_port_reset(self.port)),
             Stage::Recover { .. } => PortAction::Wait {
                 milliseconds: RESET_RECOVERY_MILLISECONDS,
             },

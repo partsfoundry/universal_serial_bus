@@ -134,7 +134,7 @@ pub enum MassStorageError {
     /// A bulk-only interface that lacks a bulk `IN` endpoint, a bulk `OUT` endpoint, or both,
     /// numbered above 0 with packets of at least one byte. The transport needs one of each.
     #[non_exhaustive]
-    MissingBulkEndpoint {
+    NoBulkEndpoint {
         /// The interface that lacked one.
         interface: u8,
     },
@@ -156,7 +156,7 @@ impl core::fmt::Display for MassStorageError {
             Self::NoBulkOnlyInterface => {
                 f.write_str("no bulk-only mass storage interface in the configuration")
             }
-            Self::MissingBulkEndpoint { interface } => write!(
+            Self::NoBulkEndpoint { interface } => write!(
                 f,
                 "bulk-only interface {interface} lacks a bulk in or a bulk out endpoint"
             ),
@@ -186,12 +186,12 @@ pub struct MassStorage {
     /// reserved bits 6:4 of `bEndpointAddress` cleared.
     pub bulk_in: u8,
     /// The bulk `IN` endpoint's packet size in bytes (`wMaxPacketSize` bits 10:0), at least 1.
-    pub bulk_in_packet_bytes: u16,
+    pub bulk_in_maximum_packet_bytes: u16,
     /// The bulk `OUT` endpoint's number and direction (`0x02` for endpoint 2 `OUT`), with the
     /// reserved bits cleared.
     pub bulk_out: u8,
     /// The bulk `OUT` endpoint's packet size in bytes, at least 1.
-    pub bulk_out_packet_bytes: u16,
+    pub bulk_out_maximum_packet_bytes: u16,
 }
 
 /// Whether `interface` is a bulk-only mass storage interface at alternate setting 0, of any
@@ -223,7 +223,7 @@ struct Candidate {
 /// # Errors
 ///
 /// [`MassStorageError::Descriptor`] for what [`ConfigurationWalk`] refuses. With no interface
-/// found: [`MassStorageError::MissingBulkEndpoint`] naming the last bulk-only interface if there
+/// found: [`MassStorageError::NoBulkEndpoint`] naming the last bulk-only interface if there
 /// was one, else [`MassStorageError::NoBulkOnlyInterface`].
 ///
 /// # Examples
@@ -244,7 +244,8 @@ struct Candidate {
 /// let storage = find_mass_storage(&configuration)?;
 /// assert_eq!(storage.command_set, SUBCLASS_SMALL_COMPUTER_SYSTEM_INTERFACE_TRANSPARENT_COMMAND_SET);
 /// assert_eq!((storage.bulk_in, storage.bulk_out), (0x81, 0x02));
-/// assert_eq!((storage.bulk_in_packet_bytes, storage.bulk_out_packet_bytes), (512, 512));
+/// assert_eq!(storage.bulk_in_maximum_packet_bytes, 512);
+/// assert_eq!(storage.bulk_out_maximum_packet_bytes, 512);
 /// # Ok(())
 /// # }
 /// ```
@@ -290,9 +291,9 @@ pub fn find_mass_storage(configuration: &[u8]) -> Result<MassStorage, MassStorag
                         interface: found.interface.number,
                         command_set: found.interface.subclass,
                         bulk_in: bulk_in.0,
-                        bulk_in_packet_bytes: bulk_in.1,
+                        bulk_in_maximum_packet_bytes: bulk_in.1,
                         bulk_out: bulk_out.0,
-                        bulk_out_packet_bytes: bulk_out.1,
+                        bulk_out_maximum_packet_bytes: bulk_out.1,
                     });
                 }
             }
@@ -302,14 +303,14 @@ pub fn find_mass_storage(configuration: &[u8]) -> Result<MassStorage, MassStorag
         }
     }
     match candidate.map(|left| left.interface.number).or(incomplete) {
-        Some(interface) => Err(MassStorageError::MissingBulkEndpoint { interface }),
+        Some(interface) => Err(MassStorageError::NoBulkEndpoint { interface }),
         None => Err(MassStorageError::NoBulkOnlyInterface),
     }
 }
 
 /// **Bulk-Only Mass Storage Reset, on `interface`** (Bulk-Only Transport 1.0 section 3.1): the
 /// first step of reset recovery (section 5.3.4), after which the host clears the halt on both bulk
-/// endpoints. This crate builds the packet; clearing the halts is the caller's.
+/// endpoints ([`SetupPacket::clear_endpoint_halt`]). Sending them in order is the caller's.
 ///
 /// # Examples
 ///
@@ -377,7 +378,7 @@ pub const fn get_maximum_logical_unit(interface: u8) -> SetupPacket {
 /// assert_eq!(maximum_logical_unit(&[0]), Ok(LogicalUnit::ZERO));
 /// assert!(matches!(
 ///     maximum_logical_unit(&[16]),
-///     Err(MaximumLogicalUnitError::AboveMaximum { highest: 16, .. })
+///     Err(MaximumLogicalUnitError::AboveMaximum { maximum_logical_unit: 16, .. })
 /// ));
 /// ```
 pub fn maximum_logical_unit(reply: &[u8]) -> Result<LogicalUnit, MaximumLogicalUnitError> {
@@ -386,7 +387,9 @@ pub fn maximum_logical_unit(reply: &[u8]) -> Result<LogicalUnit, MaximumLogicalU
             received_bytes: reply.len(),
         });
     };
-    LogicalUnit::new(highest).ok_or(MaximumLogicalUnitError::AboveMaximum { highest })
+    LogicalUnit::new(highest).ok_or(MaximumLogicalUnitError::AboveMaximum {
+        maximum_logical_unit: highest,
+    })
 }
 
 /// **Why a reply to Get Max LUN was refused** (Bulk-Only Transport 1.0 section 3.2).
@@ -407,7 +410,7 @@ pub enum MaximumLogicalUnitError {
     #[non_exhaustive]
     AboveMaximum {
         /// The byte the device sent.
-        highest: u8,
+        maximum_logical_unit: u8,
     },
 }
 
@@ -419,8 +422,13 @@ impl core::fmt::Display for MaximumLogicalUnitError {
                 f,
                 "a maximum logical unit reply of {received_bytes} bytes, not 1"
             ),
-            Self::AboveMaximum { highest } => {
-                write!(f, "a maximum logical unit of {highest}, above 15")
+            Self::AboveMaximum {
+                maximum_logical_unit,
+            } => {
+                write!(
+                    f,
+                    "a maximum logical unit of {maximum_logical_unit}, above 15"
+                )
             }
         }
     }
@@ -599,7 +607,7 @@ impl CommandBlockWrapper {
     /// # let wrapper = CommandBlockWrapper::new(1, 36, Direction::DeviceToHost, unit, &[0x12, 0, 0, 0, 36, 0]);
     /// # let Ok(inquiry) = wrapper else { return Ok(()) };
     /// let answer = [0x55, 0x53, 0x42, 0x53, 1, 0, 0, 0, 0, 0, 0, 0, 0];
-    /// assert_eq!(inquiry.check_status(&answer)?, CommandStatus::Passed { residue: 0 });
+    /// assert_eq!(inquiry.check_status(&answer)?, CommandStatus::Passed { residue_bytes: 0 });
     /// # Ok(())
     /// # }
     /// ```
@@ -623,16 +631,16 @@ impl CommandBlockWrapper {
                 received: tag,
             });
         }
-        let residue = word(8);
+        let residue_bytes = word(8);
         let status = match bytes[12] {
-            0 => CommandStatus::Passed { residue },
-            1 => CommandStatus::Failed { residue },
+            0 => CommandStatus::Passed { residue_bytes },
+            1 => CommandStatus::Failed { residue_bytes },
             2 => return Ok(CommandStatus::PhaseError),
             status => return Err(CommandStatusError::UndefinedStatus { status }),
         };
-        if residue > self.data_transfer_bytes {
+        if residue_bytes > self.data_transfer_bytes {
             return Err(CommandStatusError::ResidueTooLarge {
-                residue,
+                residue_bytes,
                 data_transfer_bytes: self.data_transfer_bytes,
             });
         }
@@ -684,13 +692,15 @@ pub enum CommandStatus {
     Passed {
         /// `dCSWDataResidue`: how many bytes of the data stage were not moved, never more than
         /// the wrapper's transfer length.
-        residue: u32,
+        #[doc(alias = "dCSWDataResidue")]
+        residue_bytes: u32,
     },
     /// Status 1: the command failed, and the command set says how to learn why (for SCSI, a
     /// `REQUEST SENSE`).
     Failed {
         /// `dCSWDataResidue`, as for [`CommandStatus::Passed`].
-        residue: u32,
+        #[doc(alias = "dCSWDataResidue")]
+        residue_bytes: u32,
     },
     /// Status 2: the device and host disagree about the command's stages. The host runs reset
     /// recovery (section 5.3.4).
@@ -736,7 +746,8 @@ pub enum CommandStatusError {
     #[non_exhaustive]
     ResidueTooLarge {
         /// The answer's residue.
-        residue: u32,
+        #[doc(alias = "dCSWDataResidue")]
+        residue_bytes: u32,
         /// The command's transfer length.
         data_transfer_bytes: u32,
     },
@@ -762,11 +773,11 @@ impl core::fmt::Display for CommandStatusError {
                 write!(f, "a command status wrapper with undefined status {status}")
             }
             Self::ResidueTooLarge {
-                residue,
+                residue_bytes,
                 data_transfer_bytes,
             } => write!(
                 f,
-                "a residue of {residue} bytes from a transfer of {data_transfer_bytes}"
+                "a residue of {residue_bytes} bytes from a transfer of {data_transfer_bytes}"
             ),
         }
     }
@@ -895,9 +906,9 @@ mod tests {
                 interface: 0,
                 command_set: SUBCLASS_SMALL_COMPUTER_SYSTEM_INTERFACE_TRANSPARENT_COMMAND_SET,
                 bulk_in: 0x81,
-                bulk_in_packet_bytes: 512,
+                bulk_in_maximum_packet_bytes: 512,
                 bulk_out: 0x02,
-                bulk_out_packet_bytes: 512,
+                bulk_out_maximum_packet_bytes: 512,
             })
         );
     }
@@ -911,9 +922,9 @@ mod tests {
                 interface: 0,
                 command_set: SUBCLASS_SMALL_COMPUTER_SYSTEM_INTERFACE_TRANSPARENT_COMMAND_SET,
                 bulk_in: 0x81,
-                bulk_in_packet_bytes: 1024,
+                bulk_in_maximum_packet_bytes: 1024,
                 bulk_out: 0x02,
-                bulk_out_packet_bytes: 1024,
+                bulk_out_maximum_packet_bytes: 1024,
             })
         );
     }
@@ -971,21 +982,21 @@ mod tests {
         two_in[27] = 0x82;
         assert_eq!(
             find_mass_storage(&two_in),
-            Err(MassStorageError::MissingBulkEndpoint { interface: 0 })
+            Err(MassStorageError::NoBulkEndpoint { interface: 0 })
         );
         // Endpoint 1 turned interrupt.
         let mut interrupt = QEMU_USB_STORAGE_HIGH_SPEED;
         interrupt[21] = 3;
         assert_eq!(
             find_mass_storage(&interrupt),
-            Err(MassStorageError::MissingBulkEndpoint { interface: 0 })
+            Err(MassStorageError::NoBulkEndpoint { interface: 0 })
         );
         // Endpoint 1 numbered 0.
         let mut zero = QEMU_USB_STORAGE_HIGH_SPEED;
         zero[20] = 0x80;
         assert_eq!(
             find_mass_storage(&zero),
-            Err(MassStorageError::MissingBulkEndpoint { interface: 0 })
+            Err(MassStorageError::NoBulkEndpoint { interface: 0 })
         );
         // Endpoint 2 with packets of no bytes.
         let mut empty = QEMU_USB_STORAGE_HIGH_SPEED;
@@ -993,7 +1004,7 @@ mod tests {
         empty[30] = 0;
         assert_eq!(
             find_mass_storage(&empty),
-            Err(MassStorageError::MissingBulkEndpoint { interface: 0 })
+            Err(MassStorageError::NoBulkEndpoint { interface: 0 })
         );
     }
 
@@ -1021,7 +1032,7 @@ mod tests {
         cut[4] = 1;
         assert_eq!(
             find_mass_storage(&cut),
-            Err(MassStorageError::MissingBulkEndpoint { interface: 0 })
+            Err(MassStorageError::NoBulkEndpoint { interface: 0 })
         );
         // With interface 1 left without its IN endpoints, it is the one named.
         let mut short = [0u8; 41];
@@ -1029,7 +1040,7 @@ mod tests {
         short[2] = 41;
         assert_eq!(
             find_mass_storage(&short),
-            Err(MassStorageError::MissingBulkEndpoint { interface: 1 })
+            Err(MassStorageError::NoBulkEndpoint { interface: 1 })
         );
     }
 
@@ -1067,11 +1078,15 @@ mod tests {
         assert_eq!(maximum_logical_unit(&[15]).map(LogicalUnit::get), Ok(15));
         assert_eq!(
             maximum_logical_unit(&[16]),
-            Err(MaximumLogicalUnitError::AboveMaximum { highest: 16 })
+            Err(MaximumLogicalUnitError::AboveMaximum {
+                maximum_logical_unit: 16
+            })
         );
         assert_eq!(
             maximum_logical_unit(&[0xff]),
-            Err(MaximumLogicalUnitError::AboveMaximum { highest: 0xff })
+            Err(MaximumLogicalUnitError::AboveMaximum {
+                maximum_logical_unit: 0xff
+            })
         );
         assert_eq!(
             maximum_logical_unit(&[]),
@@ -1106,7 +1121,7 @@ mod tests {
             // And QEMU's answer to each passes.
             assert_eq!(
                 wrapper.check_status(&captured_status(wire[4])),
-                Ok(CommandStatus::Passed { residue: 0 })
+                Ok(CommandStatus::Passed { residue_bytes: 0 })
             );
         }
     }
@@ -1177,13 +1192,13 @@ mod tests {
         answer[8] = 36;
         assert_eq!(
             wrapper.check_status(&answer),
-            Ok(CommandStatus::Failed { residue: 36 })
+            Ok(CommandStatus::Failed { residue_bytes: 36 })
         );
         answer[8] = 37;
         assert_eq!(
             wrapper.check_status(&answer),
             Err(CommandStatusError::ResidueTooLarge {
-                residue: 37,
+                residue_bytes: 37,
                 data_transfer_bytes: 36
             })
         );
@@ -1200,7 +1215,7 @@ mod tests {
         assert_eq!(
             wide.check_status(&residue),
             Ok(CommandStatus::Passed {
-                residue: 0x0102_0304
+                residue_bytes: 0x0102_0304
             })
         );
     }
@@ -1212,7 +1227,7 @@ mod tests {
             "no bulk-only mass storage interface in the configuration"
         );
         assert_eq!(
-            MassStorageError::MissingBulkEndpoint { interface: 2 }.to_string(),
+            MassStorageError::NoBulkEndpoint { interface: 2 }.to_string(),
             "bulk-only interface 2 lacks a bulk in or a bulk out endpoint"
         );
         assert_eq!(
@@ -1240,7 +1255,7 @@ mod tests {
         );
         assert_eq!(
             CommandStatusError::ResidueTooLarge {
-                residue: 37,
+                residue_bytes: 37,
                 data_transfer_bytes: 36
             }
             .to_string(),
@@ -1262,7 +1277,10 @@ mod tests {
             "a maximum logical unit reply of 2 bytes, not 1"
         );
         assert_eq!(
-            MaximumLogicalUnitError::AboveMaximum { highest: 16 }.to_string(),
+            MaximumLogicalUnitError::AboveMaximum {
+                maximum_logical_unit: 16
+            }
+            .to_string(),
             "a maximum logical unit of 16, above 15"
         );
     }
@@ -1295,9 +1313,12 @@ mod verification {
             assert!(storage.bulk_out & 0x80 == 0, "the OUT endpoint is OUT");
             assert!(storage.bulk_in & 0x0f != 0, "never endpoint zero");
             assert!(storage.bulk_out & 0x0f != 0, "never endpoint zero");
-            assert!(storage.bulk_in_packet_bytes != 0, "IN packets carry a byte");
             assert!(
-                storage.bulk_out_packet_bytes != 0,
+                storage.bulk_in_maximum_packet_bytes != 0,
+                "IN packets carry a byte"
+            );
+            assert!(
+                storage.bulk_out_maximum_packet_bytes != 0,
                 "OUT packets carry a byte"
             );
         }
@@ -1390,10 +1411,12 @@ mod verification {
             Err(super::MaximumLogicalUnitError::WrongLength { received_bytes }) => {
                 assert!(len != 1 && received_bytes == len, "the length named");
             }
-            Err(super::MaximumLogicalUnitError::AboveMaximum { highest }) => {
+            Err(super::MaximumLogicalUnitError::AboveMaximum {
+                maximum_logical_unit,
+            }) => {
                 assert!(len == 1, "one byte");
-                assert!(highest == reply[0], "the byte named");
-                assert!(highest > MAXIMUM_LOGICAL_UNIT, "above 15");
+                assert!(maximum_logical_unit == reply[0], "the byte named");
+                assert!(maximum_logical_unit > MAXIMUM_LOGICAL_UNIT, "above 15");
             }
         }
     }
@@ -1429,11 +1452,15 @@ mod verification {
             assert!(answer[4..8] == tag.to_le_bytes(), "the command's tag");
             let residue = u32::from_le_bytes([answer[8], answer[9], answer[10], answer[11]]);
             match status {
-                CommandStatus::Passed { residue: read } => {
+                CommandStatus::Passed {
+                    residue_bytes: read,
+                } => {
                     assert!(answer[12] == 0 && read == residue, "passed");
                     assert!(read <= data_transfer_bytes, "residue within the transfer");
                 }
-                CommandStatus::Failed { residue: read } => {
+                CommandStatus::Failed {
+                    residue_bytes: read,
+                } => {
                     assert!(answer[12] == 1 && read == residue, "failed");
                     assert!(read <= data_transfer_bytes, "residue within the transfer");
                 }

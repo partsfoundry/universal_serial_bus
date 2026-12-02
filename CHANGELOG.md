@@ -54,13 +54,18 @@ sentence beside it.
 - The package ships only the source, the README, the changelog and the licenses.
 - `DescriptorError` implements `Display` and `core::error::Error`, so a caller can print it or
   return it through `?` into a boxed error.
+- `SetupPacket` builds `GET_CONFIGURATION`, `GET_INTERFACE`, `SET_INTERFACE`, the device's and an
+  endpoint's `GET_STATUS`, and `CLEAR_FEATURE` and `SET_FEATURE` of an endpoint's halt and of remote
+  wakeup. `DeviceStatus` and `EndpointStatus` read the replies and refuse as a
+  `StandardStatusError`, proved by a Kani harness. The request codes are in
+  `request`, and `hub` no longer has its own `GET_STATUS`, `CLEAR_FEATURE` and `SET_FEATURE`.
 - `set_lights` builds the `SET_REPORT` that sets a boot keyboard's lights, and `Lights` is the
   one-byte report it carries. `SET_REPORT` and `LIGHTS_BYTES` support it. A Kani harness proves the
   report and the request.
 - The `boot_mouse` class module: `find_boot_mouse` matches a boot mouse's interrupt
   `IN` endpoint on `ConfigurationWalk`, `BootMouseError` wraps a `DescriptorError` for a refused
-  configuration, and `MouseReport` reads the buttons and the X and Y moves of a boot report. Its
-  tests read QEMU's `usb-mouse` configuration and reports, captured from a Linux guest.
+  configuration, and `boot_mouse::BootReport` reads the buttons and the X and Y moves of a boot
+  report. Its tests read QEMU's `usb-mouse` configuration and reports, captured from a Linux guest.
 - The `mass_storage` class module: `find_mass_storage` matches a bulk-only interface's
   two bulk endpoints on `ConfigurationWalk` and reports its command set, and `MassStorageError`
   wraps a `DescriptorError` for a refused configuration. `bulk_only_reset` and
@@ -107,8 +112,13 @@ sentence beside it.
   `StatusChangeBitmapError` for the bitmap, so each entry point names only the refusals it can
   return. It refuses the USB 3 hub descriptor. Three Kani harnesses prove its parsers total, the
   bitmap reader never past the port count and the match an interrupt `IN`.
+- Each port feature request the crate builds has its own function: `set_port_power`,
+  `set_port_reset`, `set_port_suspend`, `clear_port_power`, `clear_port_enable` and
+  `clear_port_suspend`. `PortFeature`, `set_port_feature` and `clear_port_feature`, which could
+  build a pair the specification does not define, are gone. `PortStatus` and `HubStatus` give their
+  whole words with `status_word` and `change_word`.
 - The `hub` module brings a port up as well as reading it. `power_on_every_port` powers a hub's
-  ports. `PortConnection` (`new`, `changed`, `port`, `next_action`, `consume`, with `PortAction`,
+  ports. `PortConnection` (`new`, `after_status_change`, `port`, `next_action`, `consume`, with `PortAction`,
   `PortProgress` and `PortConnectionError`) debounces a connection, resets the port, and waits for
   the reset to end and the device to recover, clearing every change bit on the way. A host thus
   follows chapter 11's timing without writing it. The timing constants are
