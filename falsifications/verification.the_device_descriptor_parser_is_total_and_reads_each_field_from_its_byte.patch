@@ -1,0 +1,20 @@
+Falsifies `universal_serial_bus_host::verification::the_device_descriptor_parser_is_total_and_reads_each_field_from_its_byte`.
+
+The defect: `DeviceDescriptor::parse` reads `idProduct` from bytes 8 and 9, the bytes of `idVendor`, so
+every device reports its vendor number as its product number.
+
+Expected to fail: the harness's `assert!(device.product == word(10), "idProduct")`.
+
+diff --git a/src/descriptor.rs b/src/descriptor.rs
+index ec37b1d..7dd5fb4 100644
+--- a/src/descriptor.rs
++++ b/src/descriptor.rs
+@@ -192,7 +192,7 @@ impl DeviceDescriptor {
+             protocol: bytes[6],
+             control_packet_size_code: bytes[7],
+             vendor: u16::from_le_bytes([bytes[8], bytes[9]]),
+-            product: u16::from_le_bytes([bytes[10], bytes[11]]),
++            product: u16::from_le_bytes([bytes[8], bytes[9]]),
+             device_release_binary_coded_decimal: u16::from_le_bytes([bytes[12], bytes[13]]),
+             manufacturer_string_index: bytes[14],
+             product_string_index: bytes[15],
