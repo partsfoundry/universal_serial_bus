@@ -40,7 +40,7 @@ const ENDPOINT_HALT_SELECTOR: u16 = 0;
 const DEVICE_REMOTE_WAKEUP_SELECTOR: u16 = 1;
 
 /// How many bytes the reply to a standard `GET_STATUS` holds (USB 2.0 section 9.4.5).
-pub const STANDARD_STATUS_BYTES: usize = 2;
+pub const STANDARD_STATUS_REPLY_BYTES: usize = 2;
 
 /// Which way a request's data stage flows: bit 7 of `bmRequestType` (USB 2.0 Table 9-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,7 +416,7 @@ impl SetupPacket {
             GET_STATUS,
             0,
             0,
-            STANDARD_STATUS_BYTES as u16,
+            STANDARD_STATUS_REPLY_BYTES as u16,
         )
     }
 
@@ -438,7 +438,7 @@ impl SetupPacket {
             GET_STATUS,
             0,
             endpoint,
-            STANDARD_STATUS_BYTES as u16,
+            STANDARD_STATUS_REPLY_BYTES as u16,
         )
     }
 
@@ -697,7 +697,7 @@ impl core::error::Error for StandardStatusError {}
 
 /// Read the status word and refuse a bit outside `defined`.
 fn status_word(bytes: &[u8], defined: u16) -> Result<u16, StandardStatusError> {
-    let Some(&[low, high]) = bytes.first_chunk::<STANDARD_STATUS_BYTES>() else {
+    let Some(&[low, high]) = bytes.first_chunk::<STANDARD_STATUS_REPLY_BYTES>() else {
         return Err(StandardStatusError::Truncated {
             received_bytes: bytes.len(),
         });
@@ -722,8 +722,9 @@ impl DeviceStatus {
     ///
     /// # Errors
     ///
-    /// [`StandardStatusError::Truncated`] when `bytes` holds fewer than [`STANDARD_STATUS_BYTES`]
-    /// bytes, and [`StandardStatusError::ReservedBits`] when the status sets a bit above 4.
+    /// [`StandardStatusError::Truncated`] when `bytes` holds fewer than
+    /// [`STANDARD_STATUS_REPLY_BYTES`] bytes, and [`StandardStatusError::ReservedBits`] when the
+    /// status sets a bit above 4.
     ///
     /// # Examples
     ///
@@ -791,8 +792,9 @@ impl EndpointStatus {
     ///
     /// # Errors
     ///
-    /// [`StandardStatusError::Truncated`] when `bytes` holds fewer than [`STANDARD_STATUS_BYTES`]
-    /// bytes, and [`StandardStatusError::ReservedBits`] when the status sets a bit above 0.
+    /// [`StandardStatusError::Truncated`] when `bytes` holds fewer than
+    /// [`STANDARD_STATUS_REPLY_BYTES`] bytes, and [`StandardStatusError::ReservedBits`] when the
+    /// status sets a bit above 0.
     ///
     /// # Examples
     ///
