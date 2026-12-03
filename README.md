@@ -72,9 +72,8 @@ Each device class is a module of its own. There are six today:
   from a connection to a device the host can enumerate at address 0. It debounces the connection,
   resets the port, and waits for the reset to end and for the device to recover. It clears every
   change bit on the way, and gives the host a plan of requests and waits to carry out. Its refusals
-  are `HubError`, `StatusReplyError`, `StatusChangeBitmapError` and `PortConnectionError`. It
-  refuses the USB 3 hub descriptor, and names the transaction translator fields a high-speed hub
-  carries without driving the translator.
+  are `HubError`, `StatusReplyError`, `StatusChangeBitmapError` and `PortConnectionError`. It names
+  the transaction translator fields a high-speed hub carries without driving the translator.
 - `mass_storage`, a storage device on the bulk-only transport. It finds the interface's bulk `IN`
   and bulk `OUT` endpoints on the configuration walk (`find_mass_storage`), reports the command set
   the device names, and refuses with its own error, `MassStorageError`. It builds the transport's
@@ -317,18 +316,17 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   configuration descriptors. It does not wait out reset recovery or the settle time after
   `SET_ADDRESS`, and models no device detached from its port: a caller drops the state then.
 - A USB 2.0 hub only: `HubDescriptor::parse` refuses the USB 3 hub descriptor as
-  `HubError::SuperSpeedHub`, and nothing reads a USB 3 port's status. `set_hub_depth`, the one USB 3
-  hub request built, has not been sent to a hub. The hub module builds no transaction translator
-  request and selects no alternate setting, so a hub with a translator per port runs with one shared
-  translator. It reads no `PortPwrCtrlMask`, builds neither the port test nor the port indicator
-  request, and leaves power budgeting to the host. `PortConnection` clears every change bit it
-  reads, but reports a change other than a connection change only when no connection change came
-  with it, and only in `PortProgress::OtherChange`. It clears a change that comes during a debounce
-  or a reset, such as an over-current, without reporting it. It does not power a port again, and it
-  suspends and resumes no port. The specification sets no limit on the debounce or the reset, so the
-  plan's limits are its own: ten debounce intervals, and the 500 milliseconds OpenBSD's
-  `usbd_reset_port` gives a reset. The plan resets a port without end when its connection changes
-  during every reset.
+  `HubError::SuperSpeedHub`, and nothing reads a USB 3 port's status. No hub has been sent
+  `set_hub_depth`. The hub module builds no transaction translator request and selects no alternate
+  setting, so a hub with a translator per port runs with one shared translator. It reads no
+  `PortPwrCtrlMask`, builds neither the port test nor the port indicator request, and leaves power
+  budgeting to the host. `PortConnection` clears every change bit it reads, but reports a change
+  other than a connection change only when no connection change came with it, and only in
+  `PortProgress::OtherChange`. It clears a change that comes during a debounce or a reset, such as
+  an over-current, without reporting it. It repowers, suspends and resumes no port. The
+  specification sets no limit on the debounce or the reset, so the plan's limits are its own: ten
+  debounce intervals, and the 500 milliseconds OpenBSD's `usbd_reset_port` gives a reset. The plan
+  resets a port without end when its connection changes during every reset.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
   subclass 1, protocol 1), parses no HID report descriptor (`human_interface_device` reads one), and
   refuses a device with no boot interface as `BootKeyboardError::NoBootKeyboard`.
