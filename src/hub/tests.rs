@@ -110,6 +110,19 @@ fn the_other_port_feature_requests_carry_their_selectors() {
     }
 }
 
+/// The depth goes in `wValue`, the only field that differs from one hub to the next.
+#[test]
+fn a_hub_is_told_each_depth_up_to_four_and_no_other() {
+    let sent: Vec<_> = (0..=u8::MAX)
+        .filter_map(set_hub_depth)
+        .map(|packet| packet.to_le_bytes())
+        .collect();
+    let expected: Vec<_> = (0..=4)
+        .map(|depth| usbmon_setup(&std::format!("20 0c {depth:04x} 0000 0000")))
+        .collect();
+    assert_eq!(sent, expected);
+}
+
 #[test]
 fn the_raw_words_are_the_words_the_hub_sent() {
     let status = PortStatus::parse(&[0x03, 0x01, 0x12, 0x00]).unwrap();
