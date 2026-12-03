@@ -8,7 +8,8 @@ use super::descriptor::{
     EndpointDescriptor, INTERFACE, InterfaceDescriptor, Speed, WalkedDescriptor,
     control_packet_size_code,
 };
-use super::device_state::MAXIMUM_BUS_ADDRESS;
+use super::device_state::verification::any_bus_address;
+use super::device_state::{BusAddress, MAXIMUM_BUS_ADDRESS};
 use super::enumeration::verification::{any_enumeration, any_speed};
 use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, EnumerationProgress};
 use super::hub::{
@@ -546,8 +547,8 @@ fn the_enumeration_step_is_total() {
 
 /// Falsification: replayable `falsifications/verification.no_request_reaches_a_nonzero_bus_address_before_it_is_assigned.patch`
 /// **No request goes to any address but 0 before `SET_ADDRESS`, and none but the plan's after
-/// it**, proven by induction over the steps. A plan begins only with an address from 1 to 127,
-/// at rank 0, sending to address 0. From any plan at all with such an address: at rank 0 or 1
+/// it**, proven by induction over the steps. A plan begins with any [`BusAddress`], which is any
+/// address from 1 to 127 and no other, at rank 0. From any plan at all: at rank 0 or 1
 /// (before the device has its address) the transfer goes to address 0, and the one at rank 1 is
 /// `SET_ADDRESS` carrying the plan's address; from rank 2 on the transfer goes to the plan's
 /// address and is never `SET_ADDRESS`. A step keeps the address, and the rank rises
@@ -556,30 +557,31 @@ fn the_enumeration_step_is_total() {
 #[kani::proof]
 #[kani::unwind(5)]
 fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
-    // The base: a plan begins only with an assignable address, at rank 0.
+    // The base: an address is a `BusAddress` exactly when it is assignable, and a plan begins at
+    // it, at rank 0.
     let speed = any_speed();
-    let bus_address: u8 = kani::any();
-    match Enumeration::new(speed, bus_address) {
-        Some(begun) => {
+    let number: u8 = kani::any();
+    match BusAddress::new(number) {
+        Some(bus_address) => {
             assert!(
-                bus_address != DEFAULT_BUS_ADDRESS && bus_address <= MAXIMUM_BUS_ADDRESS,
+                number != DEFAULT_BUS_ADDRESS && number <= MAXIMUM_BUS_ADDRESS,
                 "only an assignable address begins a plan"
             );
+            let begun = Enumeration::new(speed, bus_address);
             assert!(
-                begun.rank() == 0 && begun.bus_address() == bus_address,
+                begun.rank() == 0 && begun.bus_address().get() == number,
                 "a plan begins at its first step"
             );
         }
         None => assert!(
-            bus_address == DEFAULT_BUS_ADDRESS || bus_address > MAXIMUM_BUS_ADDRESS,
+            number == DEFAULT_BUS_ADDRESS || number > MAXIMUM_BUS_ADDRESS,
             "every assignable address begins a plan"
         ),
     }
 
-    // The step: any plan whose address is assignable.
+    // The step: any plan at all.
     let enumeration = any_enumeration();
     let bus_address = enumeration.bus_address();
-    kani::assume(bus_address != DEFAULT_BUS_ADDRESS && bus_address <= MAXIMUM_BUS_ADDRESS);
     let transfer = enumeration.transfer();
     let set_bus_address = transfer.setup_packet.request == SET_BUS_ADDRESS
         && transfer.setup_packet.request_type.get() == 0;
@@ -594,13 +596,13 @@ fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
         );
         if set_bus_address {
             assert!(
-                transfer.setup_packet.value == u16::from(bus_address),
+                transfer.setup_packet.value == u16::from(bus_address.get()),
                 "SET_ADDRESS carries the plan's address"
             );
         }
     } else {
         assert!(
-            transfer.bus_address == bus_address,
+            transfer.bus_address == bus_address.get(),
             "the new address after SET_ADDRESS"
         );
         assert!(!set_bus_address, "SET_ADDRESS once");
@@ -620,22 +622,18 @@ fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
 /// Falsification: replayable `falsifications/verification.a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address.patch`
 /// **A host controller's own address step is taken only in place of `SET_ADDRESS`**, which
 /// carries the induction of [`no_request_reaches_a_nonzero_bus_address_before_it_is_assigned`]
-/// across it. From any plan at all and any address,
-/// [`Enumeration::note_bus_address_assigned`] gives a plan only at rank 1 and only for an address
-/// from 1 to 127. That plan stands at rank 2 with the reported address, the plan's speed and
-/// string choice, and sends its next transfer to that address, never `SET_ADDRESS`. So a run that
-/// takes the step sends to address 0 before it and to the reported address after it.
+/// across it. From any plan at all and any [`BusAddress`],
+/// [`Enumeration::note_bus_address_assigned`] gives a plan exactly at rank 1. That plan stands
+/// at rank 2 with the reported address, the plan's speed and string choice, and sends its next
+/// transfer to that address, never `SET_ADDRESS`. So a run that takes the step sends to address 0
+/// before it and to the reported address after it.
 #[kani::proof]
 fn a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address() {
     let enumeration = any_enumeration();
-    let bus_address: u8 = kani::any();
-    let assignable = bus_address != DEFAULT_BUS_ADDRESS && bus_address <= MAXIMUM_BUS_ADDRESS;
+    let bus_address = any_bus_address();
     match enumeration.note_bus_address_assigned(bus_address) {
         Some(addressed) => {
-            assert!(
-                enumeration.rank() == 1 && assignable,
-                "only at SET_ADDRESS, and only for an assignable address"
-            );
+            assert!(enumeration.rank() == 1, "only at SET_ADDRESS");
             assert!(
                 addressed.rank() == 2 && addressed.bus_address() == bus_address,
                 "the plan goes on at the reported address"
@@ -647,7 +645,7 @@ fn a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address(
             );
             let transfer = addressed.transfer();
             assert!(
-                transfer.bus_address == bus_address
+                transfer.bus_address == bus_address.get()
                     && !(transfer.setup_packet.request == SET_BUS_ADDRESS
                         && transfer.setup_packet.request_type.get() == 0),
                 "the next transfer goes to the reported address and is not SET_ADDRESS"
@@ -655,8 +653,8 @@ fn a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address(
             kani::cover!(true, "the step is taken");
         }
         None => assert!(
-            enumeration.rank() != 1 || !assignable,
-            "the step is taken at SET_ADDRESS for every assignable address"
+            enumeration.rank() != 1,
+            "the step is taken at SET_ADDRESS for every address"
         ),
     }
 }

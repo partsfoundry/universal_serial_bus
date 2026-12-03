@@ -826,11 +826,11 @@ mod tests {
 }
 
 #[cfg(kani)]
-mod verification {
+pub(crate) mod verification {
     use super::*;
 
     /// Any assigned address.
-    fn any_bus_address() -> BusAddress {
+    pub(crate) fn any_bus_address() -> BusAddress {
         let bus_address: u8 = kani::any();
         kani::assume((1..=MAXIMUM_BUS_ADDRESS).contains(&bus_address));
         BusAddress(bus_address)

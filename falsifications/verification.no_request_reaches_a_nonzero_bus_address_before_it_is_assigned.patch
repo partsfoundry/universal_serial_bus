@@ -6,15 +6,14 @@ still answers, so the device never sees it.
 Expected to fail: the harness's `assert!(transfer.bus_address == DEFAULT_BUS_ADDRESS, "address 0 before SET_ADDRESS")`.
 
 diff --git a/src/enumeration.rs b/src/enumeration.rs
-index c4ff80b..95f96c9 100644
 --- a/src/enumeration.rs
 +++ b/src/enumeration.rs
-@@ -470,7 +470,7 @@ impl Enumeration {
+@@ -541,7 +541,7 @@ impl Enumeration {
                  setup_packet: SetupPacket::get_descriptor(DEVICE, 0, FIRST_READ_BYTES),
              },
              Stage::SetBusAddress => ControlTransfer {
 -                bus_address: DEFAULT_BUS_ADDRESS,
-+                bus_address: self.bus_address,
++                bus_address: self.bus_address.get(),
                  maximum_packet_bytes: self.control_maximum_packet_bytes,
-                 setup_packet: SetupPacket::set_bus_address(self.bus_address),
+                 setup_packet: SetupPacket::set_bus_address(self.bus_address.get()),
              },
