@@ -354,7 +354,7 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 /// #     &all[..all.len().min(usize::from(packet.length))]
 /// # }
 /// fn main() -> Result<(), EnumerationError> {
-///     let mut enumeration = Enumeration::new(Speed::Full, BusAddress::new(1).expect("an address"));
+///     let mut enumeration = Enumeration::new(Speed::Full, BusAddress::new(1).expect("in range"));
 ///     let device = loop {
 ///         let transfer = enumeration.transfer();
 ///         // The controller driver sends `transfer.setup_packet` to `transfer.bus_address`.
