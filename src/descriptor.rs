@@ -335,7 +335,7 @@ impl<'a> StringDescriptor<'a> {
     ///     let languages = StringDescriptor::parse(&[4, 3, 0x09, 0x04])?;
     ///     assert_eq!(languages.code_units().collect::<Vec<u16>>(), [0x0409]); // English (United States)
     ///     let product = StringDescriptor::parse(&[8, 3, b'k', 0, b'e', 0, b'y', 0])?;
-    ///     assert_eq!(product.chars().collect::<Result<String, _>>().ok().as_deref(), Some("key"));
+    ///     assert_eq!(product.decode_utf16().collect::<Result<String, _>>().ok().as_deref(), Some("key"));
     ///     assert_eq!(StringDescriptor::parse(&[8, 3, b'k', 0]), Err(DescriptorError::Truncated));
     ///     Ok(())
     /// }
@@ -386,12 +386,12 @@ impl<'a> StringDescriptor<'a> {
     ///
     /// # fn main() -> Result<(), universal_serial_bus_host::DescriptorError> {
     /// let product = StringDescriptor::parse(&[6, 3, b'O', 0, b'K', 0])?;
-    /// let text: String = product.chars().map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+    /// let text: String = product.decode_utf16().map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
     /// assert_eq!(text, "OK");
     /// # Ok(())
     /// # }
     /// ```
-    pub fn chars(
+    pub fn decode_utf16(
         &self,
     ) -> impl Iterator<Item = Result<char, core::char::DecodeUtf16Error>> + use<'a> {
         core::char::decode_utf16(self.code_units())
@@ -850,9 +850,9 @@ pub enum WalkedDescriptor<'a> {
     #[non_exhaustive]
     Endpoint {
         /// The interface the endpoint belongs to.
-        interface: InterfaceDescriptor,
+        interface_descriptor: InterfaceDescriptor,
         /// The endpoint itself.
-        endpoint: EndpointDescriptor,
+        endpoint_descriptor: EndpointDescriptor,
     },
     /// Any other descriptor, its bytes whole, length and type included: a class descriptor (a
     /// human interface device's, a hub's), a vendor descriptor, an interface association, a
@@ -902,9 +902,11 @@ impl<'a> ConfigurationWalk<'a> {
     ///     ];
     ///     let mut endpoints = Vec::new();
     ///     for descriptor in ConfigurationWalk::new(&configuration)? {
-    ///         if let WalkedDescriptor::Endpoint { interface, endpoint, .. } = descriptor? {
-    ///             assert_eq!(endpoint.transfer_type(), TransferType::Bulk);
-    ///             endpoints.push((interface.number, endpoint.number_and_direction));
+    ///         if let WalkedDescriptor::Endpoint {
+    ///             interface_descriptor, endpoint_descriptor, ..
+    ///         } = descriptor? {
+    ///             assert_eq!(endpoint_descriptor.transfer_type(), TransferType::Bulk);
+    ///             endpoints.push((interface_descriptor.number, endpoint_descriptor.number_and_direction));
     ///         }
     ///     }
     ///     assert_eq!(endpoints, [(0, 0x81), (0, 0x02)]);
@@ -953,8 +955,8 @@ impl<'a> Iterator for ConfigurationWalk<'a> {
                 WalkedDescriptor::Interface(interface)
             }
             (ENDPOINT, Some(interface)) => WalkedDescriptor::Endpoint {
-                interface,
-                endpoint: EndpointDescriptor::from_layout(descriptor),
+                interface_descriptor: interface,
+                endpoint_descriptor: EndpointDescriptor::from_layout(descriptor),
             },
             _ => WalkedDescriptor::Other(descriptor),
         }))
@@ -1227,7 +1229,7 @@ mod tests {
         let product = StringDescriptor::parse(&[6, 3, b'O', 0, 0x3d, 0xd8, 0xff, 0xff]).unwrap();
         assert_eq!(product.code_units().collect::<Vec<u16>>(), [0x004f, 0xd83d]);
         assert_eq!(product.first_code_unit(), Some(0x004f));
-        let decoded: Vec<_> = product.chars().map(|c| c.ok()).collect();
+        let decoded: Vec<_> = product.decode_utf16().map(|c| c.ok()).collect();
         assert_eq!(decoded, [Some('O'), None]);
         let empty = StringDescriptor::parse(&[2, 3]).unwrap();
         assert_eq!(empty.code_units().count(), 0);
@@ -1271,8 +1273,8 @@ mod tests {
                 WalkedDescriptor::Interface(interface),
                 WalkedDescriptor::Other(&QEMU_USB_KEYBOARD[18..27]),
                 WalkedDescriptor::Endpoint {
-                    interface,
-                    endpoint: EndpointDescriptor {
+                    interface_descriptor: interface,
+                    endpoint_descriptor: EndpointDescriptor {
                         number_and_direction: 0x81,
                         attributes: 3,
                         maximum_packet_bytes: 8,
@@ -1300,8 +1302,8 @@ mod tests {
         for descriptor in ConfigurationWalk::new(&configuration).unwrap() {
             match descriptor.unwrap() {
                 WalkedDescriptor::Endpoint {
-                    interface,
-                    endpoint,
+                    interface_descriptor: interface,
+                    endpoint_descriptor: endpoint,
                 } => pairs.push((interface.number, endpoint.number_and_direction)),
                 WalkedDescriptor::Other(bytes) => {
                     assert_eq!(bytes, &configuration[9..16]);

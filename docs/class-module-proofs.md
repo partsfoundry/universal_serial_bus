@@ -68,11 +68,11 @@ Four are about mass storage, in `src/mass_storage.rs`:
   transfer length, direction and logical unit, and every command block of up to 17 bytes,
   `CommandBlockWrapper::new` never panics. It accepts exactly the blocks of 1 to 16 bytes, names
   the length it refuses, and `to_le_bytes` puts every field where the transport puts it.
-- `the_maximum_logical_unit_reader_is_total_and_accepts_only_one_byte_up_to_fifteen`: for every
-  reply of up to two bytes, `maximum_logical_unit` never panics. It accepts exactly one byte of at
+- `the_highest_logical_unit_reader_is_total_and_accepts_only_one_byte_up_to_fifteen`: for every
+  reply of up to two bytes, `highest_logical_unit` never panics. It accepts exactly one byte of at
   most 15 and answers that byte, and a refusal names the length or the byte.
 - `the_status_check_is_total_and_accepts_only_valid_meaningful_answers`: for every command and
-  every answer of up to 14 bytes, `check_status` never panics. It accepts only 13 bytes with the
+  every reply of up to 14 bytes, `check_status` never panics. It accepts only 13 bytes with the
   status signature and the command's tag, whose residue is within the transfer unless the status
   is a phase error.
 

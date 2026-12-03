@@ -10,7 +10,7 @@
 //!    carries eight bytes in its first packet, and byte 7 is `bMaxPacketSize0`, the control
 //!    endpoint's real packet size.
 //! 2. `SET_ADDRESS`, still at address 0, or the host controller's own address step
-//!    ([`Enumeration::bus_address_assigned`]). The device answers at its new address from then on.
+//!    ([`Enumeration::note_bus_address_assigned`]). The device answers at its new address from then on.
 //! 3. At the new address, read the whole device descriptor, then the configuration descriptor's
 //!    nine-byte header, which says how long the configuration is, then the whole configuration
 //!    at that length. If the caller asked for them, read the language list (string descriptor 0)
@@ -76,7 +76,7 @@ pub enum EnumerationStep {
     /// `bMaxPacketSize0` (USB 2.0 section 9.4.3, Table 9-8).
     ReadControlPacketSize,
     /// `SET_ADDRESS` to the plan's address, at address 0 (USB 2.0 section 9.4.6), or a host
-    /// controller's own address step ([`Enumeration::bus_address_assigned`]).
+    /// controller's own address step ([`Enumeration::note_bus_address_assigned`]).
     SetBusAddress,
     /// `GET_DESCRIPTOR` of the whole device descriptor, at the new address.
     ReadDeviceDescriptor,
@@ -210,8 +210,8 @@ pub struct ControlTransfer {
 /// **An enumerated device**: its address, its device descriptor, and the header of its first
 /// configuration, whose whole bytes were the reply to [`EnumerationStep::ReadConfiguration`].
 /// The device is in the address state; [`SetupPacket::set_configuration`] with
-/// `configuration.value` configures it. Only [`Enumeration::consume`] builds one, and a later
-/// release may add a field, so a pattern on it ends in `..`.
+/// `configuration_header.value` configures it. Only [`Enumeration::advance`] builds one, and a
+/// later release may add a field, so a pattern on it ends in `..`.
 ///
 /// # Its class module
 ///
@@ -237,12 +237,12 @@ pub struct ControlTransfer {
 /// reports its own address step done, which leaves it in the address state this value stands in,
 /// and
 /// [`DeviceEvent::SetConfiguration`](crate::device_state::DeviceEvent::SetConfiguration) with
-/// `configuration.value` once the device acknowledges the request that configures it.
+/// `configuration_header.value` once the device acknowledges the request that configures it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EnumeratedDevice {
     /// The address the device answers at: the plan's, or the one the host controller reported to
-    /// [`Enumeration::bus_address_assigned`].
+    /// [`Enumeration::note_bus_address_assigned`].
     pub bus_address: u8,
     /// The control endpoint's packet size in bytes.
     pub control_maximum_packet_bytes: u16,
@@ -251,18 +251,18 @@ pub struct EnumeratedDevice {
     /// The first configuration's header. The configuration's bytes, all `total_length` of them,
     /// were checked to hold that length and that header; what lies beneath the header is the
     /// caller's to walk.
-    pub configuration: ConfigurationHeader,
+    pub configuration_header: ConfigurationHeader,
     /// The first language the device offers, when the plan read strings and the device lists
     /// one; the strings were read in it.
     pub language: Option<u16>,
 }
 
-/// **What [`Enumeration::consume`] answers**: the plan with its next step, or the enumerated
+/// **What [`Enumeration::advance`] answers**: the plan with its next step, or the enumerated
 /// device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "the plan continues only through the value `Continue` carries"]
 pub enum EnumerationProgress {
-    /// The reply was accepted. Carry out the returned plan's [`Enumeration::next_transfer`].
+    /// The reply was accepted. Carry out the returned plan's [`Enumeration::transfer`].
     Continue(Enumeration),
     /// The reply was the last the plan needed.
     Enumerated(EnumeratedDevice),
@@ -329,8 +329,8 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 ];
 
 /// **Enumeration of one device**: the step to carry out next, and what earlier steps read.
-/// [`Enumeration::next_transfer`] builds the pending step's transfer and [`Enumeration::consume`]
-/// takes its reply, giving back the plan with its next step or the enumerated device. `consume`
+/// [`Enumeration::transfer`] builds the pending step's transfer and [`Enumeration::advance`]
+/// takes its reply, giving back the plan with its next step or the enumerated device. `advance`
 /// takes the plan by value, so a plan that has ended cannot be driven further. No request goes to
 /// any address but [`DEFAULT_BUS_ADDRESS`] before `SET_ADDRESS`, and none but the plan's address
 /// after it.
@@ -355,16 +355,16 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 /// fn main() -> Result<(), EnumerationError> {
 ///     let mut enumeration = Enumeration::new(Speed::Full, 1).expect("1 is an address");
 ///     let device = loop {
-///         let transfer = enumeration.next_transfer();
+///         let transfer = enumeration.transfer();
 ///         // The controller driver sends `transfer.setup_packet` to `transfer.bus_address`.
 ///         let answer = reply(&transfer.setup_packet);
-///         match enumeration.consume(answer)? {
+///         match enumeration.advance(answer)? {
 ///             EnumerationProgress::Continue(next) => enumeration = next,
 ///             EnumerationProgress::Enumerated(device) => break device,
 ///         }
 ///     };
 ///     assert_eq!((device.bus_address, device.device.vendor), (1, 0x0627));
-///     assert_eq!(device.configuration.total_length, 34);
+///     assert_eq!(device.configuration_header.total_length, 34);
 ///     Ok(())
 /// }
 /// ```
@@ -390,7 +390,7 @@ impl Enumeration {
     ///
     /// The caller chooses the address, one no other device on the bus holds. A host controller
     /// that chooses addresses itself passes any address here and reports the one it chose with
-    /// [`Enumeration::bus_address_assigned`].
+    /// [`Enumeration::note_bus_address_assigned`].
     ///
     /// # Errors
     ///
@@ -447,7 +447,7 @@ impl Enumeration {
     /// Interface sends `SET_ADDRESS` itself, as part of its Address Device command, with an
     /// address it chose. At [`EnumerationStep::SetBusAddress`] the caller sends that command in
     /// place of the step's transfer, and passes the address the controller reports here in place
-    /// of [`Enumeration::consume`]. The plan goes on to read the device descriptor at
+    /// of [`Enumeration::advance`]. The plan goes on to read the device descriptor at
     /// `bus_address`, and the device it ends in carries that address.
     ///
     /// # Errors
@@ -465,19 +465,19 @@ impl Enumeration {
     ///
     /// // The address given here is replaced by the one the controller reports.
     /// let enumeration = Enumeration::new(Speed::High, 1).expect("1 is an address");
-    /// assert_eq!(enumeration.bus_address_assigned(4), None);
-    /// let Ok(EnumerationProgress::Continue(addressing)) = enumeration.consume(&[18, 1, 0, 2, 0, 0, 0, 64])
+    /// assert_eq!(enumeration.note_bus_address_assigned(4), None);
+    /// let Ok(EnumerationProgress::Continue(addressing)) = enumeration.advance(&[18, 1, 0, 2, 0, 0, 0, 64])
     /// else {
     ///     panic!("eight bytes of a high-speed device descriptor");
     /// };
     /// assert_eq!(addressing.step(), EnumerationStep::SetBusAddress);
-    /// assert_eq!(addressing.bus_address_assigned(0), None);
-    /// let addressed = addressing.bus_address_assigned(4).expect("4 is an address");
+    /// assert_eq!(addressing.note_bus_address_assigned(0), None);
+    /// let addressed = addressing.note_bus_address_assigned(4).expect("4 is an address");
     /// assert_eq!(addressed.step(), EnumerationStep::ReadDeviceDescriptor);
-    /// assert_eq!(addressed.next_transfer().bus_address, 4);
+    /// assert_eq!(addressed.transfer().bus_address, 4);
     /// ```
     #[doc(alias = "Address Device")]
-    pub const fn bus_address_assigned(self, bus_address: u8) -> Option<Enumeration> {
+    pub const fn note_bus_address_assigned(self, bus_address: u8) -> Option<Enumeration> {
         if !matches!(self.stage, Stage::SetBusAddress)
             || bus_address == DEFAULT_BUS_ADDRESS
             || bus_address > MAXIMUM_BUS_ADDRESS
@@ -523,11 +523,11 @@ impl Enumeration {
     /// use universal_serial_bus_host::descriptor::Speed;
     /// use universal_serial_bus_host::enumeration::Enumeration;
     ///
-    /// let transfer = Enumeration::new(Speed::Full, 1).expect("1 is an address").next_transfer();
+    /// let transfer = Enumeration::new(Speed::Full, 1).expect("1 is an address").transfer();
     /// assert_eq!((transfer.bus_address, transfer.maximum_packet_bytes), (0, 8));
     /// assert_eq!(transfer.setup_packet.to_le_bytes(), [0x80, 6, 0, 1, 0, 0, 8, 0]);
     /// ```
-    pub fn next_transfer(&self) -> ControlTransfer {
+    pub fn transfer(&self) -> ControlTransfer {
         let at_new_bus_address = |setup_packet| ControlTransfer {
             bus_address: self.bus_address,
             maximum_packet_bytes: self.control_maximum_packet_bytes,
@@ -599,17 +599,17 @@ impl Enumeration {
     /// };
     ///
     /// let enumeration = Enumeration::new(Speed::Full, 1).expect("1 is an address");
-    /// let Ok(EnumerationProgress::Continue(next)) = enumeration.consume(&[18, 1, 0, 2, 0, 0, 0, 64]) else {
+    /// let Ok(EnumerationProgress::Continue(next)) = enumeration.advance(&[18, 1, 0, 2, 0, 0, 0, 64]) else {
     ///     panic!("eight bytes of a full-speed device descriptor");
     /// };
     /// assert_eq!(next.step(), EnumerationStep::SetBusAddress);
-    /// assert_eq!(next.next_transfer().maximum_packet_bytes, 64);
+    /// assert_eq!(next.transfer().maximum_packet_bytes, 64);
     ///
-    /// let refusal = enumeration.consume(&[18, 1, 0, 2]).unwrap_err();
+    /// let refusal = enumeration.advance(&[18, 1, 0, 2]).unwrap_err();
     /// assert_eq!(refusal.step, EnumerationStep::ReadControlPacketSize);
     /// assert_eq!(refusal.kind, EnumerationErrorKind::Descriptor(DescriptorError::Truncated));
     /// ```
-    pub fn consume(self, reply: &[u8]) -> Result<EnumerationProgress, EnumerationError> {
+    pub fn advance(self, reply: &[u8]) -> Result<EnumerationProgress, EnumerationError> {
         let step = self.step();
         let refuse = |kind| EnumerationError { step, kind };
         let descriptor = |refusal| refuse(EnumerationErrorKind::Descriptor(refusal));
@@ -725,7 +725,7 @@ impl Enumeration {
             bus_address: self.bus_address,
             control_maximum_packet_bytes: self.control_maximum_packet_bytes,
             device,
-            configuration,
+            configuration_header: configuration,
             language,
         })
     }
@@ -916,13 +916,13 @@ mod tests {
         let mut configuration: &[u8] = &[];
         // Nine steps at most: a plan that stood still would otherwise loop for ever.
         for _ in 0..9 {
-            let transfer = enumeration.next_transfer();
+            let transfer = enumeration.transfer();
             transfers.push(transfer);
             let reply = device.answer(&transfer.setup_packet);
             if enumeration.step() == EnumerationStep::ReadConfiguration {
                 configuration = reply;
             }
-            match enumeration.consume(reply)? {
+            match enumeration.advance(reply)? {
                 EnumerationProgress::Continue(next) => enumeration = next,
                 EnumerationProgress::Enumerated(enumerated) => {
                     return Ok((enumerated, configuration));
@@ -959,7 +959,7 @@ mod tests {
             DeviceDescriptor::parse(&QEMU_KEYBOARD_DEVICE).unwrap()
         );
         assert_eq!(
-            enumerated.configuration,
+            enumerated.configuration_header,
             ConfigurationHeader::parse(&QEMU_KEYBOARD_CONFIGURATION).unwrap()
         );
         assert_eq!(enumerated.language, None);
@@ -1009,7 +1009,7 @@ mod tests {
             (Speed::High, 64),
             (Speed::Super, 512),
         ] {
-            assert_eq!(plan(speed).next_transfer().maximum_packet_bytes, first);
+            assert_eq!(plan(speed).transfer().maximum_packet_bytes, first);
         }
         let mut high = QEMU_KEYBOARD_DEVICE;
         high[7] = 64;
@@ -1066,7 +1066,7 @@ mod tests {
             let step = enumeration.step();
             if step != EnumerationStep::SetBusAddress {
                 let short = &reply[..reply.len() - 1];
-                let refusal = enumeration.consume(short).unwrap_err();
+                let refusal = enumeration.advance(short).unwrap_err();
                 assert_eq!(refusal.step, step, "step {n}");
                 assert!(matches!(
                     refusal.kind,
@@ -1075,13 +1075,13 @@ mod tests {
                     )
                 ));
             }
-            let Ok(EnumerationProgress::Continue(next)) = enumeration.consume(reply) else {
+            let Ok(EnumerationProgress::Continue(next)) = enumeration.advance(reply) else {
                 panic!("step {n} continues");
             };
             enumeration = next;
         }
         assert_eq!(enumeration.step(), EnumerationStep::ReadLanguages);
-        let refusal = enumeration.consume(&[4, 3, 9]).unwrap_err();
+        let refusal = enumeration.advance(&[4, 3, 9]).unwrap_err();
         assert_eq!(
             refusal.kind,
             EnumerationErrorKind::Descriptor(DescriptorError::Truncated)
@@ -1098,7 +1098,7 @@ mod tests {
             d
         };
         assert_eq!(
-            plan(Speed::Full).consume(&wrong_device),
+            plan(Speed::Full).advance(&wrong_device),
             Err(EnumerationError {
                 step: EnumerationStep::ReadControlPacketSize,
                 kind: EnumerationErrorKind::Descriptor(DescriptorError::NotThatDescriptor),
@@ -1121,7 +1121,7 @@ mod tests {
     #[test]
     fn a_packet_size_the_speed_does_not_allow_is_refused() {
         let refusal = plan(Speed::Low)
-            .consume(&[18, 1, 0, 2, 0, 0, 0, 64])
+            .advance(&[18, 1, 0, 2, 0, 0, 0, 64])
             .unwrap_err();
         assert_eq!(refusal.step, EnumerationStep::ReadControlPacketSize);
         assert_eq!(
@@ -1146,14 +1146,14 @@ mod tests {
         };
         // The device answers its first eight bytes from `changed` too, so drive the first step
         // by hand with the original bytes.
-        let Ok(EnumerationProgress::Continue(next)) = plan(Speed::Full).consume(&first) else {
+        let Ok(EnumerationProgress::Continue(next)) = plan(Speed::Full).advance(&first) else {
             panic!("the first eight bytes are accepted");
         };
-        let Ok(EnumerationProgress::Continue(next)) = next.consume(&[]) else {
+        let Ok(EnumerationProgress::Continue(next)) = next.advance(&[]) else {
             panic!("set address is accepted");
         };
         assert_eq!(
-            next.consume(device.device),
+            next.advance(device.device),
             Err(EnumerationError {
                 step: EnumerationStep::ReadDeviceDescriptor,
                 kind: EnumerationErrorKind::ControlPacketSizeChanged {
@@ -1201,7 +1201,7 @@ mod tests {
             ..qemu_keyboard()
         };
         let (enumerated, configuration) = run(plan(Speed::Full), &device, &mut Vec::new()).unwrap();
-        assert_eq!(enumerated.configuration.total_length, 9);
+        assert_eq!(enumerated.configuration_header.total_length, 9);
         assert_eq!(configuration.len(), 9);
     }
 
@@ -1224,18 +1224,18 @@ mod tests {
         };
         let mut enumeration = plan(Speed::Full);
         for _ in 0..4 {
-            let transfer = enumeration.next_transfer();
+            let transfer = enumeration.transfer();
             let Ok(EnumerationProgress::Continue(next)) =
-                enumeration.consume(header_only.answer(&transfer.setup_packet))
+                enumeration.advance(header_only.answer(&transfer.setup_packet))
             else {
                 panic!("the first four steps continue");
             };
             enumeration = next;
         }
-        transfers.push(enumeration.next_transfer());
+        transfers.push(enumeration.transfer());
         assert_eq!(transfers[0].setup_packet.length, 40);
         assert_eq!(
-            enumeration.consume(device.answer(&transfers[0].setup_packet)),
+            enumeration.advance(device.answer(&transfers[0].setup_packet)),
             Err(EnumerationError {
                 step: EnumerationStep::ReadConfiguration,
                 kind: EnumerationErrorKind::Descriptor(DescriptorError::Incomplete {
@@ -1302,8 +1302,8 @@ mod tests {
         let mut steps = Vec::new();
         for transfer in &transfers {
             steps.push(enumeration.step());
-            assert_eq!(enumeration.next_transfer(), *transfer);
-            match enumeration.consume(device.answer(&transfer.setup_packet)) {
+            assert_eq!(enumeration.transfer(), *transfer);
+            match enumeration.advance(device.answer(&transfer.setup_packet)) {
                 Ok(EnumerationProgress::Continue(next)) => enumeration = next,
                 Ok(EnumerationProgress::Enumerated(_)) => break,
                 Err(refusal) => panic!("{refusal}"),
@@ -1548,7 +1548,10 @@ mod tests {
             &STORAGE_CONFIGURATION,
         ))
         .unwrap();
-        assert_eq!((disk.bulk_in, disk.bulk_out), (0x81, 0x02));
+        assert_eq!(
+            (disk.bulk_in_endpoint, disk.bulk_out_endpoint),
+            (0x81, 0x02)
+        );
         assert_eq!(disk.bulk_in_maximum_packet_bytes, 512);
 
         let serial = find_abstract_control_model(configuration_read(
@@ -1624,11 +1627,11 @@ mod tests {
         let mut enumerated = None;
         // Nine steps at most, as in `run`: a plan that stood still would otherwise loop for ever.
         for _ in 0..9 {
-            let transfer = enumeration.next_transfer();
+            let transfer = enumeration.transfer();
             assert_eq!(state.bus_address(), Some(transfer.bus_address));
             let step = enumeration.step();
             let progress = enumeration
-                .consume(device.answer(&transfer.setup_packet))
+                .advance(device.answer(&transfer.setup_packet))
                 .unwrap();
             if step == EnumerationStep::SetBusAddress {
                 let bus_address = u8::try_from(transfer.setup_packet.value).unwrap();
@@ -1649,7 +1652,7 @@ mod tests {
         assert_eq!(state, DeviceState::Addressed { bus_address });
         let configured = state
             .transition(DeviceEvent::SetConfiguration {
-                value: enumerated.configuration.value,
+                value: enumerated.configuration_header.value,
             })
             .unwrap();
         assert!(matches!(configured, DeviceState::Configured { .. }));
@@ -1678,9 +1681,9 @@ mod tests {
         for _ in 0..9 {
             if enumeration.step() == EnumerationStep::SetBusAddress {
                 for refused in [DEFAULT_BUS_ADDRESS, MAXIMUM_BUS_ADDRESS + 1, u8::MAX] {
-                    assert_eq!(enumeration.bus_address_assigned(refused), None);
+                    assert_eq!(enumeration.note_bus_address_assigned(refused), None);
                 }
-                let highest = enumeration.bus_address_assigned(MAXIMUM_BUS_ADDRESS);
+                let highest = enumeration.note_bus_address_assigned(MAXIMUM_BUS_ADDRESS);
                 assert_eq!(
                     highest.map(|plan| plan.bus_address),
                     Some(MAXIMUM_BUS_ADDRESS)
@@ -1692,16 +1695,16 @@ mod tests {
                         bus_address: CHOSEN,
                     })
                     .unwrap();
-                enumeration = enumeration.bus_address_assigned(CHOSEN).unwrap();
+                enumeration = enumeration.note_bus_address_assigned(CHOSEN).unwrap();
                 continue;
             }
-            assert_eq!(enumeration.bus_address_assigned(CHOSEN), None);
-            let transfer = enumeration.next_transfer();
+            assert_eq!(enumeration.note_bus_address_assigned(CHOSEN), None);
+            let transfer = enumeration.transfer();
             assert_eq!(transfer.bus_address, answering_at);
             assert_eq!(state.bus_address(), Some(transfer.bus_address));
             wire.push((transfer.bus_address, transfer.setup_packet.request));
             match enumeration
-                .consume(device.answer(&transfer.setup_packet))
+                .advance(device.answer(&transfer.setup_packet))
                 .unwrap()
             {
                 EnumerationProgress::Continue(next) => enumeration = next,
@@ -1720,7 +1723,7 @@ mod tests {
         );
         let configured = state
             .transition(DeviceEvent::SetConfiguration {
-                value: enumerated.configuration.value,
+                value: enumerated.configuration_header.value,
             })
             .unwrap();
         assert_eq!(configured.bus_address(), Some(CHOSEN));

@@ -41,8 +41,8 @@ fn the_configuration_walk_is_total_and_pairs_each_endpoint_with_its_interface() 
         match descriptor {
             Ok(WalkedDescriptor::Interface(interface)) => last = Some(interface),
             Ok(WalkedDescriptor::Endpoint {
-                interface,
-                endpoint,
+                interface_descriptor: interface,
+                endpoint_descriptor: endpoint,
             }) => {
                 assert!(last == Some(interface), "the last interface before it");
                 assert!(
@@ -221,8 +221,8 @@ fn two_interfaces_pair_their_own_endpoints() {
         let expected = match (n % 2, interface(at), endpoint(at)) {
             (0, Some(interface), _) => Some(WalkedDescriptor::Interface(interface)),
             (1, Some(interface), Some(endpoint)) => Some(WalkedDescriptor::Endpoint {
-                interface,
-                endpoint,
+                interface_descriptor: interface,
+                endpoint_descriptor: endpoint,
             }),
             _ => None,
         };
@@ -508,11 +508,11 @@ fn the_enumeration_step_is_total() {
     let enumeration = any_enumeration();
     let step = enumeration.step();
     // Built for its totality; the next harness checks where it goes.
-    let _ = enumeration.next_transfer();
+    let _ = enumeration.transfer();
     let reply: [u8; 20] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= reply.len());
-    match enumeration.consume(&reply[..len]) {
+    match enumeration.advance(&reply[..len]) {
         Ok(EnumerationProgress::Continue(next)) => {
             assert!(
                 next.rank() > enumeration.rank(),
@@ -580,7 +580,7 @@ fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
     let enumeration = any_enumeration();
     let bus_address = enumeration.bus_address();
     kani::assume(bus_address != DEFAULT_BUS_ADDRESS && bus_address <= MAXIMUM_BUS_ADDRESS);
-    let transfer = enumeration.next_transfer();
+    let transfer = enumeration.transfer();
     let set_bus_address = transfer.setup_packet.request == SET_BUS_ADDRESS
         && transfer.setup_packet.request_type.get() == 0;
     if enumeration.rank() < 2 {
@@ -608,7 +608,7 @@ fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
     let reply: [u8; 20] = kani::any();
     let len: usize = kani::any();
     kani::assume(len <= reply.len());
-    if let Ok(EnumerationProgress::Continue(next)) = enumeration.consume(&reply[..len]) {
+    if let Ok(EnumerationProgress::Continue(next)) = enumeration.advance(&reply[..len]) {
         assert!(
             next.bus_address() == bus_address,
             "a step keeps the address"
@@ -621,7 +621,7 @@ fn no_request_reaches_a_nonzero_bus_address_before_it_is_assigned() {
 /// **A host controller's own address step is taken only in place of `SET_ADDRESS`**, which
 /// carries the induction of [`no_request_reaches_a_nonzero_bus_address_before_it_is_assigned`]
 /// across it. From any plan at all and any address,
-/// [`Enumeration::bus_address_assigned`] gives a plan only at rank 1 and only for an address
+/// [`Enumeration::note_bus_address_assigned`] gives a plan only at rank 1 and only for an address
 /// from 1 to 127. That plan stands at rank 2 with the reported address, the plan's speed and
 /// string choice, and sends its next transfer to that address, never `SET_ADDRESS`. So a run that
 /// takes the step sends to address 0 before it and to the reported address after it.
@@ -630,7 +630,7 @@ fn a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address(
     let enumeration = any_enumeration();
     let bus_address: u8 = kani::any();
     let assignable = bus_address != DEFAULT_BUS_ADDRESS && bus_address <= MAXIMUM_BUS_ADDRESS;
-    match enumeration.bus_address_assigned(bus_address) {
+    match enumeration.note_bus_address_assigned(bus_address) {
         Some(addressed) => {
             assert!(
                 enumeration.rank() == 1 && assignable,
@@ -645,7 +645,7 @@ fn a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address(
                     && addressed.reads_strings() == enumeration.reads_strings(),
                 "the plan keeps its speed and string choice"
             );
-            let transfer = addressed.next_transfer();
+            let transfer = addressed.transfer();
             assert!(
                 transfer.bus_address == bus_address
                     && !(transfer.setup_packet.request == SET_BUS_ADDRESS
@@ -896,12 +896,12 @@ fn a_hub_port_step_is_total_and_stays_in_bounds() {
         Stage::Clear { status, .. } => Ok(status),
         _ => PortStatus::parse(&reply[..len]),
     };
-    let result = plan.consume(&reply[..len]);
+    let result = plan.advance(&reply[..len]);
     let mut reset_asked = false;
     if let Ok(PortProgress::Continue(next)) = result {
         assert!(next.port == port, "the plan keeps its port");
         assert!(stage_in_bounds(next.stage), "the next stage is in bounds");
-        match next.next_action() {
+        match next.action() {
             PortAction::Request(packet) => {
                 assert!(packet.index == u16::from(port.get()), "to its own port");
                 if packet.request == 3 && packet.value == 4 {

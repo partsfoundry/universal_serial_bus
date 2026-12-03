@@ -37,10 +37,10 @@ USB 2.0 specification, which every device speaks:
 - `enumeration` is the plan a host follows to enumerate any device, on a root port or behind a
   hub. It reads the first eight bytes of the device descriptor at address 0 for the control
   endpoint's packet size, then sends `SET_ADDRESS`, or takes the address a host controller that
-  sends it itself reports (`bus_address_assigned`). At the new address it reads the whole device
-  descriptor, the configuration header and the whole first configuration. If asked, it then reads
-  the language list and the manufacturer, product and serial number strings. `Enumeration` builds
-  each control transfer (`next_transfer`), checks each reply (`consume`), and ends in an
+  sends it itself reports (`note_bus_address_assigned`). At the new address it reads the whole
+  device descriptor, the configuration header and the whole first configuration. If asked, it then
+  reads the language list and the manufacturer, product and serial number strings. `Enumeration` builds
+  each control transfer (`transfer`), checks each reply (`advance`), and ends in an
   `EnumeratedDevice` or an `EnumerationError` naming the step that failed. It performs no transfer
   and keeps no time; the caller's host controller driver carries the transfers and waits the
   intervals chapter 9 sets. The configuration it read is what each class module's match reads,
@@ -67,7 +67,7 @@ Each device class is a module of its own. There are six today:
   `GetHubDescriptor`, `GetHubStatus`, `GetPortStatus`, `SetPortFeature` and `ClearPortFeature`. It
   parses the hub's and a port's status and change bits (`HubStatus`, `PortStatus`), and reads the
   status change bitmap the hub's interrupt endpoint sends as an iterator of the hub and the ports
-  that changed. `find_hub` finds that endpoint on the configuration walk. `power_on_every_port`
+  that changed. `find_hub` finds that endpoint on the configuration walk. `power_on_all_ports`
   powers the ports, and `PortConnection` brings one port from a connection to a device the host can
   enumerate at address 0. It debounces the connection, resets the port, and waits for the reset to
   end and for the device to recover. It clears every change bit on the way, and gives the host a
@@ -94,7 +94,7 @@ Each device class is a module of its own. There are six today:
 - `communications_device`, a serial port on the communications device class (CDC) abstract
   control model (ACM), such as a microcontroller's console. `find_abstract_control_model` finds its
   communications and data interfaces and their three endpoints, and refuses with
-  `CommunicationsDeviceError`. It builds the four class requests, reads and writes the line coding
+  `AbstractControlModelError`. It builds the four class requests, reads and writes the line coding
   (`LineCoding`), and reads the `SERIAL_STATE` notification (`SerialState`).
 
 ## EXAMPLES
@@ -352,7 +352,7 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
 - Report layouts, not report values: `main_items` gives each field's size, count, usages and
   limits in order, and leaves it to the caller to add up the bit offsets within each report and to
   read values out of a report. It refuses a `Delimiter`, which offers alternative usages, and a
-  long item. It bounds what the specification leaves open: 16 nested collections and 4 pushed
+  long item. It bounds what the specification leaves open: 16 nested collections and 4 saved
   global states. A field may carry any number of usages. A usage range must name its minimum
   first, end no lower than it starts and stay on one usage page; the parser refuses any other.
 - A serial port only: `find_abstract_control_model` takes class 2, subclass 2 and protocols 0 to

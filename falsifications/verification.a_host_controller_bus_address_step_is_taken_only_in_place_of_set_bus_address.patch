@@ -11,7 +11,7 @@ diff --git a/src/enumeration.rs b/src/enumeration.rs
 @@ -478,9 +478,7 @@
      /// ```
      #[doc(alias = "Address Device")]
-     pub const fn bus_address_assigned(self, bus_address: u8) -> Option<Enumeration> {
+     pub const fn note_bus_address_assigned(self, bus_address: u8) -> Option<Enumeration> {
 -        if !matches!(self.stage, Stage::SetBusAddress)
 -            || bus_address == DEFAULT_BUS_ADDRESS
 -            || bus_address > MAXIMUM_BUS_ADDRESS

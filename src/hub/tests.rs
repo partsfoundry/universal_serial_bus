@@ -366,8 +366,8 @@ fn the_status_parsers_refuse_short_replies_and_reserved_bits() {
             assert_eq!(
                 refusal,
                 StatusReplyError::ReservedBits {
-                    status: 0,
-                    change: word
+                    status_word: 0,
+                    change_word: word
                 }
             );
         }
@@ -375,8 +375,8 @@ fn the_status_parsers_refuse_short_replies_and_reserved_bits() {
             assert_eq!(
                 refusal,
                 StatusReplyError::ReservedBits {
-                    status: word,
-                    change: 0
+                    status_word: word,
+                    change_word: 0
                 }
             );
         }
@@ -677,8 +677,8 @@ fn the_status_reply_refusals_name_their_fact() {
         ),
         (
             StatusReplyError::ReservedBits {
-                status: 0x0020,
-                change: 0,
+                status_word: 0x0020,
+                change_word: 0,
             },
             "status reply sets reserved bits: status 0x0020, change 0x0000".to_string(),
         ),
@@ -742,7 +742,7 @@ impl FakePort {
     fn run(&mut self, mut plan: PortConnection) -> Result<PortProgress, PortConnectionError> {
         for _ in 0..1000 {
             let mut reply = [0u8; 4];
-            let bytes: &[u8] = match plan.next_action() {
+            let bytes: &[u8] = match plan.action() {
                 PortAction::Wait { milliseconds } => {
                     self.waited += u32::from(milliseconds);
                     &[]
@@ -779,7 +779,7 @@ impl FakePort {
                     }
                 }
             };
-            match plan.consume(bytes)? {
+            match plan.advance(bytes)? {
                 PortProgress::Continue(next) => plan = next,
                 ended => return Ok(ended),
             }
@@ -794,7 +794,7 @@ const PORT_RESET: u16 = 1 << 4;
 #[test]
 fn power_on_sets_port_power_on_every_port_in_order() {
     let hub = HubDescriptor::parse(&[9, 0x29, 4, 0, 0, 50, 100, 0, 0xff]).unwrap();
-    let requests: Vec<SetupPacket> = power_on_every_port(&hub).collect();
+    let requests: Vec<SetupPacket> = power_on_all_ports(&hub).collect();
     assert_eq!(requests.len(), 4);
     for (n, request) in requests.iter().enumerate() {
         assert_eq!(*request, set_port_power(port(n as u8 + 1)));
@@ -832,7 +832,7 @@ fn a_change_within_the_interval_restarts_it() {
     let ended = loop {
         steps += 1;
         assert!(steps < 1000, "the plan never reset the port");
-        let reply: &[u8] = match plan.next_action() {
+        let reply: &[u8] = match plan.action() {
             PortAction::Wait { milliseconds } => {
                 waited += u32::from(milliseconds);
                 &[]
@@ -850,7 +850,7 @@ fn a_change_within_the_interval_restarts_it() {
             PortAction::Request(packet) if packet.request == SET_FEATURE => break reads,
             PortAction::Request(_) => &[],
         };
-        match plan.consume(reply).unwrap() {
+        match plan.advance(reply).unwrap() {
             PortProgress::Continue(next) => plan = next,
             other => panic!("{other:?}"),
         }
@@ -943,7 +943,7 @@ fn scripted(after_reset: &[&[[u8; 4]]]) -> (Result<PortProgress, PortConnectionE
     let (mut resets, mut reads, mut waited) = (0usize, 0usize, 0u32);
     for _ in 0..1000 {
         let reply: [u8; 4];
-        let bytes: &[u8] = match plan.next_action() {
+        let bytes: &[u8] = match plan.action() {
             PortAction::Wait { milliseconds } => {
                 waited += u32::from(milliseconds);
                 &[]
@@ -966,7 +966,7 @@ fn scripted(after_reset: &[&[[u8; 4]]]) -> (Result<PortProgress, PortConnectionE
             }
             PortAction::Request(_) => &[],
         };
-        match plan.consume(bytes) {
+        match plan.advance(bytes) {
             Ok(PortProgress::Continue(next)) => plan = next,
             ended => return (ended, resets, waited),
         }
@@ -1036,7 +1036,7 @@ fn a_device_replugged_during_the_reset_is_debounced_again() {
     let ended = loop {
         steps += 1;
         assert!(steps < 1000, "the plan never ended");
-        let reply: &[u8] = match plan.next_action() {
+        let reply: &[u8] = match plan.action() {
             PortAction::Wait { milliseconds } => {
                 waited += u32::from(milliseconds);
                 &[]
@@ -1058,7 +1058,7 @@ fn a_device_replugged_during_the_reset_is_debounced_again() {
             }
             PortAction::Request(_) => &[],
         };
-        match plan.consume(reply).unwrap() {
+        match plan.advance(reply).unwrap() {
             PortProgress::Continue(next) => plan = next,
             other => break other,
         }
@@ -1083,7 +1083,7 @@ fn a_bouncing_connection_times_out_without_a_reset() {
     let ended = loop {
         steps += 1;
         assert!(steps < 1000, "the plan never ended");
-        let reply: &[u8] = match plan.next_action() {
+        let reply: &[u8] = match plan.action() {
             PortAction::Wait { milliseconds } => {
                 waited += u32::from(milliseconds);
                 &[]
@@ -1094,7 +1094,7 @@ fn a_bouncing_connection_times_out_without_a_reset() {
                 &[]
             }
         };
-        match plan.consume(reply) {
+        match plan.advance(reply) {
             Ok(PortProgress::Continue(next)) => plan = next,
             other => break other,
         }
@@ -1185,13 +1185,13 @@ fn a_connection_change_reported_by_the_bitmap_brings_the_port_up() {
 fn a_refused_status_reply_ends_the_plan() {
     let plan = PortConnection::new(port(1));
     assert_eq!(
-        plan.consume(&[1, 1]),
+        plan.advance(&[1, 1]),
         Err(PortConnectionError::Status(StatusReplyError::Truncated {
             received_bytes: 2
         }))
     );
     assert!(matches!(
-        plan.consume(&[0x20, 0, 0, 0]),
+        plan.advance(&[0x20, 0, 0, 0]),
         Err(PortConnectionError::Status(
             StatusReplyError::ReservedBits { .. }
         ))
