@@ -341,8 +341,7 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 /// The host's loop, with the transfers carried by a stand-in that answers as QEMU's keyboard does:
 ///
 /// ```
-/// use universal_serial_bus_host::descriptor::Speed;
-/// use universal_serial_bus_host::device_state::BusAddress;
+/// use universal_serial_bus_host::{descriptor::Speed, device_state::BusAddress};
 /// use universal_serial_bus_host::enumeration::{Enumeration, EnumerationError, EnumerationProgress};
 /// use universal_serial_bus_host::request::SetupPacket;
 /// # const DEVICE: [u8; 18] = [18, 1, 0, 2, 0, 0, 0, 8, 0x27, 0x06, 1, 0, 0, 0, 1, 4, 11, 1];
@@ -355,8 +354,7 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 /// #     &all[..all.len().min(usize::from(packet.length))]
 /// # }
 /// fn main() -> Result<(), EnumerationError> {
-///     let bus_address = BusAddress::new(1).expect("1 is an address");
-///     let mut enumeration = Enumeration::new(Speed::Full, bus_address);
+///     let mut enumeration = Enumeration::new(Speed::Full, BusAddress::new(1).expect("an address"));
 ///     let device = loop {
 ///         let transfer = enumeration.transfer();
 ///         // The controller driver sends `transfer.setup_packet` to `transfer.bus_address`.
@@ -366,8 +364,7 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 ///             EnumerationProgress::Enumerated(device) => break device,
 ///         }
 ///     };
-///     assert_eq!(device.bus_address.get(), 1);
-///     assert_eq!(device.device_descriptor.vendor, 0x0627);
+///     assert_eq!((device.bus_address.get(), device.device_descriptor.vendor), (1, 0x0627));
 ///     assert_eq!(device.configuration_header.total_length, 34);
 ///     Ok(())
 /// }
