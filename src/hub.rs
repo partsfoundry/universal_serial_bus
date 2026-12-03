@@ -1477,7 +1477,7 @@ pub const CONNECTION_DEBOUNCE_MILLISECONDS: u16 = 100;
 /// second, ten debounce intervals. The specification sets no limit, and neither OpenBSD nor
 /// FreeBSD bounds a debounce, since each waits once and then resets. Ten tries is the bound
 /// OpenBSD's `usbd_reset_port` (`sys/dev/usb/usb_subr.c`) gives a reset.
-pub const DEBOUNCE_TIMEOUT_MILLISECONDS: u16 = 1000;
+pub const CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS: u16 = 1000;
 /// **How often [`PortConnection`] reads a port's status while the hub resets it**: every 10
 /// milliseconds, the shortest reset a hub drives, which USB 2.0 section 7.1.7.5 names `TDRST`, so
 /// the first read comes no earlier than a reset can end.
@@ -1587,11 +1587,11 @@ pub enum PortProgress {
 #[non_exhaustive]
 pub enum PortConnectionError {
     /// A `GET_STATUS` reply was refused.
-    Status(StatusReplyError),
+    StatusReply(StatusReplyError),
     /// The port has no power. Power it with [`power_on_all_ports`] first.
     NotPowered,
     /// The connection did not hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`] within
-    /// [`DEBOUNCE_TIMEOUT_MILLISECONDS`].
+    /// [`CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS`].
     ConnectionUnstable,
     /// The hub did not report the end of the reset (`C_PORT_RESET`) within
     /// [`RESET_TIMEOUT_MILLISECONDS`]. It may still be resetting the port, or it may have enabled
@@ -1603,9 +1603,9 @@ pub enum PortConnectionError {
 }
 
 impl From<StatusReplyError> for PortConnectionError {
-    /// The refused status reply, as [`PortConnectionError::Status`].
+    /// The refused status reply, as [`PortConnectionError::StatusReply`].
     fn from(refusal: StatusReplyError) -> PortConnectionError {
-        PortConnectionError::Status(refusal)
+        PortConnectionError::StatusReply(refusal)
     }
 }
 
@@ -1614,12 +1614,12 @@ impl From<StatusReplyError> for PortConnectionError {
 impl core::fmt::Display for PortConnectionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Status(refusal) => refusal.fmt(f),
+            Self::StatusReply(refusal) => refusal.fmt(f),
             Self::NotPowered => f.write_str("the port has no power"),
             Self::ConnectionUnstable => write!(
                 f,
                 "the connection did not hold still for {CONNECTION_DEBOUNCE_MILLISECONDS} \
-                 milliseconds in {DEBOUNCE_TIMEOUT_MILLISECONDS} milliseconds"
+                 milliseconds in {CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS} milliseconds"
             ),
             Self::ResetTimedOut => f.write_str("the hub did not end the port's reset in time"),
             Self::NotEnabled => f.write_str("the reset ended with the port disabled"),
@@ -1780,7 +1780,7 @@ impl PortConnection {
     ///
     /// # Errors
     ///
-    /// [`PortConnectionError::Status`] when a status reply is refused. The other variants mean
+    /// [`PortConnectionError::StatusReply`] when a status reply is refused. The other variants mean
     /// the port cannot be brought up: no power, a connection that does not hold still, a reset
     /// that does not end, or one that ends with the port disabled. [`PortConnectionError`] says
     /// what state each leaves the port in.
@@ -1872,7 +1872,7 @@ fn decide(
                 } else {
                     Ok(PortProgress::Empty)
                 }
-            } else if elapsed >= DEBOUNCE_TIMEOUT_MILLISECONDS {
+            } else if elapsed >= CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS {
                 Err(PortConnectionError::ConnectionUnstable)
             } else {
                 next(Stage::Wait {

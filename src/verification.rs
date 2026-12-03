@@ -12,8 +12,8 @@ use super::device_state::MAXIMUM_BUS_ADDRESS;
 use super::enumeration::verification::{any_enumeration, any_speed};
 use super::enumeration::{DEFAULT_BUS_ADDRESS, Enumeration, EnumerationProgress};
 use super::hub::{
-    CONNECTION_DEBOUNCE_MILLISECONDS, DEBOUNCE_TIMEOUT_MILLISECONDS, HubDescriptor, HubStatus,
-    Phase, PortAction, PortChange, PortConnection, PortProgress, PortStatus,
+    CONNECTION_DEBOUNCE_MILLISECONDS, CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS, HubDescriptor,
+    HubStatus, Phase, PortAction, PortChange, PortConnection, PortProgress, PortStatus,
     RESET_POLL_MILLISECONDS, RESET_TIMEOUT_MILLISECONDS, Stage, StatusChange, find_hub,
 };
 use super::request::{DeviceStatus, EndpointStatus, SET_BUS_ADDRESS, SetupPacket};
@@ -785,7 +785,8 @@ fn any_phase() -> Phase {
         1 => {
             let intervals: u16 = kani::any();
             kani::assume(
-                intervals <= DEBOUNCE_TIMEOUT_MILLISECONDS / CONNECTION_DEBOUNCE_MILLISECONDS,
+                intervals
+                    <= CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS / CONNECTION_DEBOUNCE_MILLISECONDS,
             );
             Phase::Debounce {
                 elapsed: intervals * CONNECTION_DEBOUNCE_MILLISECONDS,
@@ -809,7 +810,7 @@ fn phase_in_bounds(phase: Phase) -> bool {
     match phase {
         Phase::Changed => true,
         Phase::Debounce { elapsed, .. } => {
-            elapsed <= DEBOUNCE_TIMEOUT_MILLISECONDS
+            elapsed <= CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS
                 && elapsed % CONNECTION_DEBOUNCE_MILLISECONDS == 0
         }
         Phase::Resetting { elapsed } => {

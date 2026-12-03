@@ -866,7 +866,7 @@ fn a_change_within_the_interval_restarts_it() {
 #[test]
 fn the_timings_are_those_their_sources_give() {
     assert_eq!(CONNECTION_DEBOUNCE_MILLISECONDS, 100);
-    assert_eq!(DEBOUNCE_TIMEOUT_MILLISECONDS, 10 * 100);
+    assert_eq!(CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS, 10 * 100);
     assert_eq!(RESET_TIMEOUT_MILLISECONDS, 10 * 50);
     assert_eq!(RESET_POLL_MILLISECONDS, 10);
     assert_eq!(RESET_RECOVERY_MILLISECONDS, 250);
@@ -1100,7 +1100,7 @@ fn a_bouncing_connection_times_out_without_a_reset() {
         }
     };
     assert_eq!(ended, Err(PortConnectionError::ConnectionUnstable));
-    assert_eq!(waited, u32::from(DEBOUNCE_TIMEOUT_MILLISECONDS));
+    assert_eq!(waited, u32::from(CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS));
 }
 
 #[test]
@@ -1186,13 +1186,13 @@ fn a_refused_status_reply_ends_the_plan() {
     let plan = PortConnection::new(port(1));
     assert_eq!(
         plan.advance(&[1, 1]),
-        Err(PortConnectionError::Status(StatusReplyError::Truncated {
-            received_bytes: 2
-        }))
+        Err(PortConnectionError::StatusReply(
+            StatusReplyError::Truncated { received_bytes: 2 }
+        ))
     );
     assert!(matches!(
         plan.advance(&[0x20, 0, 0, 0]),
-        Err(PortConnectionError::Status(
+        Err(PortConnectionError::StatusReply(
             StatusReplyError::ReservedBits { .. }
         ))
     ));
@@ -1201,7 +1201,7 @@ fn a_refused_status_reply_ends_the_plan() {
 #[test]
 fn each_refusal_prints_one_line() {
     for refusal in [
-        PortConnectionError::Status(StatusReplyError::Truncated { received_bytes: 0 }),
+        PortConnectionError::StatusReply(StatusReplyError::Truncated { received_bytes: 0 }),
         PortConnectionError::NotPowered,
         PortConnectionError::ConnectionUnstable,
         PortConnectionError::ResetTimedOut,
@@ -1214,7 +1214,7 @@ fn each_refusal_prints_one_line() {
     let truncated = StatusReplyError::Truncated { received_bytes: 3 };
     assert_eq!(
         PortConnectionError::from(truncated),
-        PortConnectionError::Status(truncated)
+        PortConnectionError::StatusReply(truncated)
     );
     assert_eq!(
         PortConnectionError::from(truncated).to_string(),
