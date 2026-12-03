@@ -24,11 +24,12 @@
 //!
 //! # What this module leaves out
 //!
-//! The USB 3 hub descriptor (type 0x2a, USB 3.2 section 10.15.2.1) and the USB 3 port status
-//! layout differ from the USB 2.0 ones: [`HubDescriptor::parse`] refuses that descriptor as
-//! [`HubError::SuperSpeedHub`], and nothing here reads a USB 3 port. A high-speed hub carries a
-//! full-speed or low-speed device's traffic through a transaction translator, which this module
-//! names and does not drive: [`Hub::protocol`] says how many translators the hub has,
+//! The USB 3 hub descriptor (type 0x2a, USB 3.2 section 10.15.2.1) and the USB 3 port status layout
+//! differ from the USB 2.0 ones: [`HubDescriptor::parse`] refuses that descriptor as
+//! [`HubError::SuperSpeedHub`], and nothing here reads a USB 3 port. The one USB 3 hub request
+//! built is [`set_hub_depth`]. A high-speed hub carries a full-speed or low-speed device's traffic
+//! through a transaction translator, which this module names and does not drive: [`Hub::protocol`]
+//! says how many translators the hub has,
 //! [`HubDescriptor::transaction_translator_think_time_bit_times`] how long each needs between
 //! transactions, and [`PortStatus::speed`] which devices need one. Power budgeting is the host's,
 //! and so is keeping time: [`PortConnection`] says how long to wait, and the host waits.
@@ -93,6 +94,14 @@ pub const GET_TRANSACTION_TRANSLATOR_STATE: u8 = 10;
 /// it.
 #[doc(alias = "STOP_TT")]
 pub const STOP_TRANSACTION_TRANSLATOR: u8 = 11;
+/// The class request `SET_HUB_DEPTH` (USB 3.2 section 10.16.2.9), which [`set_hub_depth`] builds
+/// for a USB 3 hub.
+#[doc(alias = "HUB_SET_DEPTH")]
+pub const SET_HUB_DEPTH: u8 = 12;
+
+/// The deepest a hub sits: five hubs at most are between a host and a device, and the one on the
+/// root port is at depth 0.
+const MAXIMUM_HUB_DEPTH: u8 = 4;
 
 /// `wPortStatus` bit 0, Current Connect Status (USB 2.0 Table 11-21).
 const PORT_CONNECTION: u16 = 1 << 0;
@@ -1286,6 +1295,36 @@ pub const fn clear_hub_change(change: HubChange) -> SetupPacket {
         index: 0,
         length: 0,
     }
+}
+
+/// **`SetHubDepth`** (USB 3.2 section 10.16.2.9): tells a configured USB 3 hub how many hubs are
+/// between it and the root port, 0 for a hub on a root port. The hub reads its own four bits of a
+/// packet's route string at that depth, so a device behind it is out of reach until the host sends
+/// this. `None` for a depth past 4, since at most five hubs are between a host and a device. A USB
+/// 2.0 hub does not define the request.
+///
+/// # Examples
+///
+/// ```
+/// use universal_serial_bus_host::hub::set_hub_depth;
+///
+/// // A hub on a port of a hub on a root port.
+/// let request = set_hub_depth(1).map(|request| request.to_le_bytes());
+/// assert_eq!(request, Some([0x20, 12, 1, 0, 0, 0, 0, 0]));
+/// assert_eq!(set_hub_depth(5), None);
+/// ```
+#[doc(alias = "SetHubDepth")]
+pub const fn set_hub_depth(depth: u8) -> Option<SetupPacket> {
+    if depth > MAXIMUM_HUB_DEPTH {
+        return None;
+    }
+    Some(SetupPacket {
+        request_type: to_hub(Direction::HostToDevice),
+        request: SET_HUB_DEPTH,
+        value: depth as u16,
+        index: 0,
+        length: 0,
+    })
 }
 
 /// **`GetPortStatus` of `port`** (USB 2.0 section 11.24.2.7): the port's status and changes, four
