@@ -1372,7 +1372,7 @@ pub const fn clear_port_power(port: NonZeroU8) -> SetupPacket {
 
 /// **`SetPortFeature(PORT_RESET)` on `port`** (USB 2.0 section 11.24.2.13): starts a reset of
 /// the device on the port. The hub ends the reset itself, enables the port and reports
-/// [`PortChange::Reset`]; no request ends a reset early.
+/// [`PortChange::Reset`]; no request clears `PORT_RESET`.
 ///
 /// # Examples
 ///
