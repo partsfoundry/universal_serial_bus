@@ -135,7 +135,7 @@ pub enum EnumerationErrorKind {
     #[non_exhaustive]
     ControlPacketSizeChanged {
         /// `bMaxPacketSize0` in the first eight bytes.
-        short_read_code: u8,
+        first_read_code: u8,
         /// `bMaxPacketSize0` in the whole device descriptor.
         whole_read_code: u8,
     },
@@ -157,11 +157,11 @@ impl core::fmt::Display for EnumerationErrorKind {
                  device's speed"
             ),
             Self::ControlPacketSizeChanged {
-                short_read_code,
+                first_read_code,
                 whole_read_code,
             } => write!(
                 f,
-                "control packet size code changed from {short_read_code} to {whole_read_code}"
+                "control packet size code changed from {first_read_code} to {whole_read_code}"
             ),
             Self::NoConfiguration => f.write_str("the device offers no configuration"),
         }
@@ -247,7 +247,7 @@ pub struct EnumeratedDevice {
     /// The control endpoint's packet size in bytes.
     pub control_maximum_packet_bytes: u16,
     /// The whole device descriptor.
-    pub device: DeviceDescriptor,
+    pub device_descriptor: DeviceDescriptor,
     /// The first configuration's header. The configuration's bytes, all `total_length` of them,
     /// were checked to hold that length and that header; what lies beneath the header is the
     /// caller's to walk.
@@ -363,7 +363,7 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 ///             EnumerationProgress::Enumerated(device) => break device,
 ///         }
 ///     };
-///     assert_eq!((device.bus_address, device.device.vendor), (1, 0x0627));
+///     assert_eq!((device.bus_address, device.device_descriptor.vendor), (1, 0x0627));
 ///     assert_eq!(device.configuration_header.total_length, 34);
 ///     Ok(())
 /// }
@@ -633,7 +633,7 @@ impl Enumeration {
                 let device = DeviceDescriptor::parse(reply).map_err(descriptor)?;
                 if device.control_packet_size_code != self.control_packet_size_code {
                     return Err(refuse(EnumerationErrorKind::ControlPacketSizeChanged {
-                        short_read_code: self.control_packet_size_code,
+                        first_read_code: self.control_packet_size_code,
                         whole_read_code: device.control_packet_size_code,
                     }));
                 }
@@ -724,7 +724,7 @@ impl Enumeration {
         EnumerationProgress::Enumerated(EnumeratedDevice {
             bus_address: self.bus_address,
             control_maximum_packet_bytes: self.control_maximum_packet_bytes,
-            device,
+            device_descriptor: device,
             configuration_header: configuration,
             language,
         })
@@ -955,7 +955,7 @@ mod tests {
         assert_eq!(enumerated.bus_address, 5);
         assert_eq!(enumerated.control_maximum_packet_bytes, 8);
         assert_eq!(
-            enumerated.device,
+            enumerated.device_descriptor,
             DeviceDescriptor::parse(&QEMU_KEYBOARD_DEVICE).unwrap()
         );
         assert_eq!(
@@ -1157,7 +1157,7 @@ mod tests {
             Err(EnumerationError {
                 step: EnumerationStep::ReadDeviceDescriptor,
                 kind: EnumerationErrorKind::ControlPacketSizeChanged {
-                    short_read_code: 8,
+                    first_read_code: 8,
                     whole_read_code: 16,
                 },
             })
@@ -1380,7 +1380,7 @@ mod tests {
             (
                 EnumerationStep::ReadDeviceDescriptor,
                 EnumerationErrorKind::ControlPacketSizeChanged {
-                    short_read_code: 8,
+                    first_read_code: 8,
                     whole_read_code: 64,
                 },
                 "while reading the device descriptor: control packet size code changed from 8 \
@@ -1509,7 +1509,7 @@ mod tests {
             strings: &[],
         };
         let (enumerated, read) = run(plan(speed), &device, &mut Vec::new()).unwrap();
-        assert_eq!(enumerated.device.class, class);
+        assert_eq!(enumerated.device_descriptor.class, class);
         assert_eq!(
             read, configuration,
             "the plan reads the whole configuration"
