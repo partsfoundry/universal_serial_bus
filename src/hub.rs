@@ -75,7 +75,7 @@ pub const HUB_DESCRIPTOR_HEADER_BYTES: usize = 7;
 pub const MAXIMUM_HUB_DESCRIPTOR_BYTES: u16 = 7 + 32 + 32;
 /// How many bytes a hub's or a port's `GET_STATUS` reply holds (USB 2.0 sections 11.24.2.6 and
 /// 11.24.2.7): the status word, then the change word.
-pub const STATUS_BYTES: usize = 4;
+pub const STATUS_REPLY_BYTES: usize = 4;
 
 /// The class request `CLEAR_TT_BUFFER` (USB 2.0 Table 11-16, section 11.24.2.3), named for the
 /// transaction translator step this crate leaves for later. No function here builds it.
@@ -757,7 +757,7 @@ fn status_words(
     defined_status: u16,
     defined_change: u16,
 ) -> Result<(u16, u16), StatusReplyError> {
-    if bytes.len() < STATUS_BYTES {
+    if bytes.len() < STATUS_REPLY_BYTES {
         return Err(StatusReplyError::Truncated {
             received_bytes: bytes.len(),
         });
@@ -781,7 +781,9 @@ fn status_words(
 pub enum PortChange {
     /// `C_PORT_CONNECTION`, bit 0: a device was plugged in or unplugged.
     Connection,
-    /// `C_PORT_ENABLE`, bit 1: the hub disabled the port on an error.
+    /// `C_PORT_ENABLE`, bit 1: the hub disabled the port because of an error on it (USB 2.0
+    /// section 11.24.2.7.2.2). Enabling a port, or disabling it with [`clear_port_enable`], does
+    /// not report this.
     Enable,
     /// `C_PORT_SUSPEND`, bit 2: the device finished resuming.
     Suspend,
@@ -843,7 +845,7 @@ impl PortStatus {
     ///
     /// # Errors
     ///
-    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_REPLY_BYTES`] bytes, and
     /// [`StatusReplyError::ReservedBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
     /// `wPortChange` sets a bit above 4.
     ///
@@ -1108,7 +1110,7 @@ impl HubStatus {
     ///
     /// # Errors
     ///
-    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_REPLY_BYTES`] bytes, and
     /// [`StatusReplyError::ReservedBits`] when either word sets a bit above 1.
     ///
     /// # Examples
@@ -1261,7 +1263,7 @@ pub const fn get_hub_status() -> SetupPacket {
         request: GET_STATUS,
         value: 0,
         index: 0,
-        length: STATUS_BYTES as u16,
+        length: STATUS_REPLY_BYTES as u16,
     }
 }
 
@@ -1305,7 +1307,7 @@ pub const fn get_port_status(port: NonZeroU8) -> SetupPacket {
         request: GET_STATUS,
         value: 0,
         index: port.get() as u16,
-        length: STATUS_BYTES as u16,
+        length: STATUS_REPLY_BYTES as u16,
     }
 }
 
@@ -1368,8 +1370,9 @@ pub const fn clear_port_power(port: NonZeroU8) -> SetupPacket {
     clear_port_feature(port, PORT_POWER_SELECTOR)
 }
 
-/// **`SetPortFeature(PORT_RESET)` on `port`** (USB 2.0 section 11.24.2.13): resets the port,
-/// which enables it when the reset ends. Nothing clears it: the hub does.
+/// **`SetPortFeature(PORT_RESET)` on `port`** (USB 2.0 section 11.24.2.13): starts a reset of
+/// the device on the port. The hub ends the reset itself, enables the port and reports
+/// [`PortChange::Reset`]; no request ends a reset early.
 ///
 /// # Examples
 ///
@@ -1387,7 +1390,8 @@ pub const fn set_port_reset(port: NonZeroU8) -> SetupPacket {
 }
 
 /// **`ClearPortFeature(PORT_ENABLE)` on `port`** (USB 2.0 section 11.24.2.2): disables the
-/// port. Nothing sets it: only a reset enables a port.
+/// port, so no traffic passes through it. No request enables a port again but a reset
+/// ([`set_port_reset`]).
 ///
 /// # Examples
 ///
@@ -1422,8 +1426,9 @@ pub const fn set_port_suspend(port: NonZeroU8) -> SetupPacket {
     set_port_feature(port, PORT_SUSPEND_SELECTOR)
 }
 
-/// **`ClearPortFeature(PORT_SUSPEND)` on `port`** (USB 2.0 section 11.24.2.2): resumes the
-/// port, which reports [`PortChange::Suspend`] when the resume ends.
+/// **`ClearPortFeature(PORT_SUSPEND)` on `port`** (USB 2.0 section 11.24.2.2): starts to
+/// resume the suspended device on the port. The hub reports [`PortChange::Suspend`] when the
+/// resume ends.
 ///
 /// # Examples
 ///

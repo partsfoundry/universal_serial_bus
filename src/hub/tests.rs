@@ -323,7 +323,7 @@ fn each_hub_status_bit_reads_alone() {
 
 #[test]
 fn the_status_parsers_refuse_short_replies_and_reserved_bits() {
-    for length in 0..STATUS_BYTES {
+    for length in 0..STATUS_REPLY_BYTES {
         let bytes = [0x01, 0x01, 0x01, 0x00];
         let truncated = StatusReplyError::Truncated {
             received_bytes: length,
