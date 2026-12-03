@@ -942,12 +942,12 @@ mod tests {
         }
     }
 
-    fn address(bus_address: u8) -> BusAddress {
+    fn checked_bus_address(bus_address: u8) -> BusAddress {
         BusAddress::new(bus_address).unwrap()
     }
 
     fn plan(speed: Speed) -> Enumeration {
-        Enumeration::new(speed, address(5))
+        Enumeration::new(speed, checked_bus_address(5))
     }
 
     /// **The captured QEMU keyboard, enumerated from its replies alone**, ends at the same
@@ -958,7 +958,7 @@ mod tests {
         let mut transfers = Vec::new();
         let (enumerated, configuration) =
             run(plan(Speed::Full), &qemu_keyboard(), &mut transfers).unwrap();
-        assert_eq!(enumerated.bus_address, address(5));
+        assert_eq!(enumerated.bus_address, checked_bus_address(5));
         assert_eq!(enumerated.control_maximum_packet_bytes, 8);
         assert_eq!(
             enumerated.device_descriptor,
@@ -1043,9 +1043,9 @@ mod tests {
     fn the_plan_assigns_and_uses_the_bus_address_it_is_given() {
         for bus_address in [1, MAXIMUM_BUS_ADDRESS] {
             let mut transfers = Vec::new();
-            let enumeration = Enumeration::new(Speed::Full, address(bus_address));
+            let enumeration = Enumeration::new(Speed::Full, checked_bus_address(bus_address));
             let (enumerated, _) = run(enumeration, &qemu_keyboard(), &mut transfers).unwrap();
-            assert_eq!(enumerated.bus_address, address(bus_address));
+            assert_eq!(enumerated.bus_address, checked_bus_address(bus_address));
             assert_eq!(
                 transfers[1].setup_packet,
                 SetupPacket::set_bus_address(bus_address)
@@ -1579,9 +1579,9 @@ mod tests {
             configuration: &HUB_CONFIGURATION,
             strings: &[],
         };
-        let plan_for_hub = Enumeration::new(Speed::Full, address(1));
+        let plan_for_hub = Enumeration::new(Speed::Full, checked_bus_address(1));
         let (hub, configuration) = run(plan_for_hub, &hub_device, &mut Vec::new()).unwrap();
-        assert_eq!(hub.bus_address, address(1));
+        assert_eq!(hub.bus_address, checked_bus_address(1));
         assert!(find_hub(configuration).is_ok());
 
         // QEMU's eight-port hub descriptor, then a change on port 3 alone.
@@ -1602,9 +1602,9 @@ mod tests {
             strings: &[],
         };
         let mut transfers = Vec::new();
-        let plan_for_mouse = Enumeration::new(speed, address(2));
+        let plan_for_mouse = Enumeration::new(speed, checked_bus_address(2));
         let (mouse, configuration) = run(plan_for_mouse, &mouse_device, &mut transfers).unwrap();
-        assert_eq!(mouse.bus_address, address(2));
+        assert_eq!(mouse.bus_address, checked_bus_address(2));
         assert_eq!(mouse.control_maximum_packet_bytes, 8);
         let addresses: Vec<(u8, u16)> = transfers
             .iter()
@@ -1671,7 +1671,7 @@ mod tests {
     fn a_host_controller_may_carry_out_the_bus_address_step_itself() {
         // The controller's choice, unlike the 5 the plan was begun with.
         const CHOSEN: u8 = 9;
-        let chosen = address(CHOSEN);
+        let chosen = checked_bus_address(CHOSEN);
         let device = qemu_keyboard();
         let mut state = DeviceState::Attached
             .transition(DeviceEvent::PowerOn)
