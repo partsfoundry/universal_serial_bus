@@ -17,8 +17,9 @@ sentence beside it.
   enumerate a device of each class, a device behind a hub, and a device tracked in `device_state`.
 - `Enumeration::note_bus_address_assigned` takes the address a host controller chose when it sends
   `SET_ADDRESS` itself, as an Extensible Host Controller Interface's Address Device command does.
-  The plan goes on at that address, and Kani proves the report is taken only in place of
-  `SET_ADDRESS`.
+  Like `Enumeration::new`, it takes a `BusAddress`, so a plan holds an assignable address from the
+  start, and `EnumeratedDevice` carries one. The plan goes on at that address, and Kani
+  proves the report is taken only in place of `SET_ADDRESS`.
 - `SetupPacket::set_bus_address`, `SetupPacket::get_string_descriptor`, `SET_BUS_ADDRESS`,
   `STRING` and `StringDescriptor` support it. Each `DeviceDescriptor` field names its byte offset, and Kani
   proves the parser reads each field from that byte.

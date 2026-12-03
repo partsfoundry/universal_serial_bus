@@ -43,7 +43,7 @@ use crate::descriptor::{
     DEVICE_DESCRIPTOR_BYTES, DescriptorError, Descriptors, DeviceDescriptor, Speed,
     StringDescriptor, control_maximum_packet_bytes, control_packet_size_code,
 };
-use crate::device_state::MAXIMUM_BUS_ADDRESS;
+use crate::device_state::BusAddress;
 use crate::request::SetupPacket;
 
 /// The address every device answers at after a reset, before `SET_ADDRESS` (USB 2.0 section
@@ -233,10 +233,10 @@ pub struct ControlTransfer {
 /// the plan with the device in default, after
 /// [`DeviceEvent::PowerOn`](crate::device_state::DeviceEvent::PowerOn) and
 /// [`DeviceEvent::Reset`](crate::device_state::DeviceEvent::Reset). It applies
-/// [`DeviceEvent::SetBusAddress`](crate::device_state::DeviceEvent::SetBusAddress) with `bus_address`
-/// once the device acknowledges [`EnumerationStep::SetBusAddress`], or once the host controller
-/// reports its own address step done, which leaves it in the address state this value stands in,
-/// and
+/// [`DeviceEvent::SetBusAddress`](crate::device_state::DeviceEvent::SetBusAddress) with
+/// `bus_address.get()` once the device acknowledges [`EnumerationStep::SetBusAddress`], or once the
+/// host controller reports its own address step done, which leaves it in the address state this
+/// value stands in, and
 /// [`DeviceEvent::SetConfiguration`](crate::device_state::DeviceEvent::SetConfiguration) with
 /// `configuration_header.value` once the device acknowledges the request that configures it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,7 +244,7 @@ pub struct ControlTransfer {
 pub struct EnumeratedDevice {
     /// The address the device answers at: the plan's, or the one the host controller reported to
     /// [`Enumeration::note_bus_address_assigned`].
-    pub bus_address: u8,
+    pub bus_address: BusAddress,
     /// The control endpoint's packet size in bytes.
     pub control_maximum_packet_bytes: u16,
     /// The whole device descriptor.
@@ -342,6 +342,7 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 ///
 /// ```
 /// use universal_serial_bus_host::descriptor::Speed;
+/// use universal_serial_bus_host::device_state::BusAddress;
 /// use universal_serial_bus_host::enumeration::{Enumeration, EnumerationError, EnumerationProgress};
 /// use universal_serial_bus_host::request::SetupPacket;
 /// # const DEVICE: [u8; 18] = [18, 1, 0, 2, 0, 0, 0, 8, 0x27, 0x06, 1, 0, 0, 0, 1, 4, 11, 1];
@@ -354,7 +355,8 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 /// #     &all[..all.len().min(usize::from(packet.length))]
 /// # }
 /// fn main() -> Result<(), EnumerationError> {
-///     let mut enumeration = Enumeration::new(Speed::Full, 1).expect("1 is an address");
+///     let bus_address = BusAddress::new(1).expect("1 is an address");
+///     let mut enumeration = Enumeration::new(Speed::Full, bus_address);
 ///     let device = loop {
 ///         let transfer = enumeration.transfer();
 ///         // The controller driver sends `transfer.setup_packet` to `transfer.bus_address`.
@@ -364,7 +366,8 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 ///             EnumerationProgress::Enumerated(device) => break device,
 ///         }
 ///     };
-///     assert_eq!((device.bus_address, device.device_descriptor.vendor), (1, 0x0627));
+///     assert_eq!(device.bus_address.get(), 1);
+///     assert_eq!(device.device_descriptor.vendor, 0x0627);
 ///     assert_eq!(device.configuration_header.total_length, 34);
 ///     Ok(())
 /// }
@@ -373,7 +376,7 @@ const DEVICE_STRINGS: [DeviceString; 3] = [
 pub struct Enumeration {
     stage: Stage,
     speed: Speed,
-    bus_address: u8,
+    bus_address: BusAddress,
     read_strings: bool,
     /// The control endpoint's packet size: the speed's first size until the first reply, then
     /// the device's.
@@ -393,33 +396,26 @@ impl Enumeration {
     /// that chooses addresses itself passes any address here and reports the one it chose with
     /// [`Enumeration::note_bus_address_assigned`].
     ///
-    /// # Errors
-    ///
-    /// `None` when `bus_address` is [`DEFAULT_BUS_ADDRESS`] or above [`MAXIMUM_BUS_ADDRESS`].
-    ///
     /// # Examples
     ///
     /// ```
     /// use universal_serial_bus_host::descriptor::Speed;
+    /// use universal_serial_bus_host::device_state::BusAddress;
     /// use universal_serial_bus_host::enumeration::{Enumeration, EnumerationStep};
     ///
-    /// let enumeration = Enumeration::new(Speed::High, 3).expect("3 is an address");
+    /// let bus_address = BusAddress::new(3).expect("3 is an address");
+    /// let enumeration = Enumeration::new(Speed::High, bus_address);
     /// assert_eq!(enumeration.step(), EnumerationStep::ReadControlPacketSize);
-    /// assert_eq!(Enumeration::new(Speed::High, 0), None);
-    /// assert_eq!(Enumeration::new(Speed::High, 128), None);
     /// ```
-    pub const fn new(speed: Speed, bus_address: u8) -> Option<Enumeration> {
-        if bus_address == DEFAULT_BUS_ADDRESS || bus_address > MAXIMUM_BUS_ADDRESS {
-            return None;
-        }
-        Some(Enumeration {
+    pub const fn new(speed: Speed, bus_address: BusAddress) -> Enumeration {
+        Enumeration {
             stage: Stage::ReadControlPacketSize,
             speed,
             bus_address,
             read_strings: false,
             control_maximum_packet_bytes: first_control_packet_bytes(speed),
             control_packet_size_code: 0,
-        })
+        }
     }
 
     /// The same plan, which after the configuration also reads the language list and, in the
@@ -431,9 +427,11 @@ impl Enumeration {
     ///
     /// ```
     /// use universal_serial_bus_host::descriptor::Speed;
+    /// use universal_serial_bus_host::device_state::BusAddress;
     /// use universal_serial_bus_host::enumeration::Enumeration;
     ///
-    /// let plain = Enumeration::new(Speed::Low, 9).expect("9 is an address");
+    /// let bus_address = BusAddress::new(9).expect("9 is an address");
+    /// let plain = Enumeration::new(Speed::Low, bus_address);
     /// assert_ne!(plain.with_strings(), plain);
     /// ```
     #[must_use]
@@ -453,36 +451,34 @@ impl Enumeration {
     ///
     /// # Errors
     ///
-    /// `None` when the pending step is not [`EnumerationStep::SetBusAddress`], or when
-    /// `bus_address` is [`DEFAULT_BUS_ADDRESS`] or above [`MAXIMUM_BUS_ADDRESS`].
+    /// `None` when the pending step is not [`EnumerationStep::SetBusAddress`].
     ///
     /// # Examples
     ///
     /// ```
     /// use universal_serial_bus_host::descriptor::Speed;
+    /// use universal_serial_bus_host::device_state::BusAddress;
     /// use universal_serial_bus_host::enumeration::{
     ///     Enumeration, EnumerationProgress, EnumerationStep,
     /// };
     ///
     /// // The address given here is replaced by the one the controller reports.
-    /// let enumeration = Enumeration::new(Speed::High, 1).expect("1 is an address");
-    /// assert_eq!(enumeration.note_bus_address_assigned(4), None);
+    /// let bus_address = BusAddress::new(1).expect("1 is an address");
+    /// let enumeration = Enumeration::new(Speed::High, bus_address);
+    /// let chosen = BusAddress::new(4).expect("4 is an address");
+    /// assert_eq!(enumeration.note_bus_address_assigned(chosen), None);
     /// let Ok(EnumerationProgress::Continue(addressing)) = enumeration.advance(&[18, 1, 0, 2, 0, 0, 0, 64])
     /// else {
     ///     panic!("eight bytes of a high-speed device descriptor");
     /// };
     /// assert_eq!(addressing.step(), EnumerationStep::SetBusAddress);
-    /// assert_eq!(addressing.note_bus_address_assigned(0), None);
-    /// let addressed = addressing.note_bus_address_assigned(4).expect("4 is an address");
+    /// let addressed = addressing.note_bus_address_assigned(chosen).expect("the pending step");
     /// assert_eq!(addressed.step(), EnumerationStep::ReadDeviceDescriptor);
     /// assert_eq!(addressed.transfer().bus_address, 4);
     /// ```
     #[doc(alias = "Address Device")]
-    pub const fn note_bus_address_assigned(self, bus_address: u8) -> Option<Enumeration> {
-        if !matches!(self.stage, Stage::SetBusAddress)
-            || bus_address == DEFAULT_BUS_ADDRESS
-            || bus_address > MAXIMUM_BUS_ADDRESS
-        {
+    pub const fn note_bus_address_assigned(self, bus_address: BusAddress) -> Option<Enumeration> {
+        if !matches!(self.stage, Stage::SetBusAddress) {
             return None;
         }
         Some(Enumeration {
@@ -498,9 +494,11 @@ impl Enumeration {
     ///
     /// ```
     /// use universal_serial_bus_host::descriptor::Speed;
+    /// use universal_serial_bus_host::device_state::BusAddress;
     /// use universal_serial_bus_host::enumeration::{Enumeration, EnumerationStep};
     ///
-    /// let enumeration = Enumeration::new(Speed::Full, 1).expect("1 is an address");
+    /// let bus_address = BusAddress::new(1).expect("1 is an address");
+    /// let enumeration = Enumeration::new(Speed::Full, bus_address);
     /// assert_eq!(enumeration.step(), EnumerationStep::ReadControlPacketSize);
     /// ```
     pub fn step(&self) -> EnumerationStep {
@@ -522,15 +520,17 @@ impl Enumeration {
     ///
     /// ```
     /// use universal_serial_bus_host::descriptor::Speed;
+    /// use universal_serial_bus_host::device_state::BusAddress;
     /// use universal_serial_bus_host::enumeration::Enumeration;
     ///
-    /// let transfer = Enumeration::new(Speed::Full, 1).expect("1 is an address").transfer();
+    /// let bus_address = BusAddress::new(1).expect("1 is an address");
+    /// let transfer = Enumeration::new(Speed::Full, bus_address).transfer();
     /// assert_eq!((transfer.bus_address, transfer.maximum_packet_bytes), (0, 8));
     /// assert_eq!(transfer.setup_packet.to_le_bytes(), [0x80, 6, 0, 1, 0, 0, 8, 0]);
     /// ```
     pub fn transfer(&self) -> ControlTransfer {
         let at_new_bus_address = |setup_packet| ControlTransfer {
-            bus_address: self.bus_address,
+            bus_address: self.bus_address.get(),
             maximum_packet_bytes: self.control_maximum_packet_bytes,
             setup_packet,
         };
@@ -543,7 +543,7 @@ impl Enumeration {
             Stage::SetBusAddress => ControlTransfer {
                 bus_address: DEFAULT_BUS_ADDRESS,
                 maximum_packet_bytes: self.control_maximum_packet_bytes,
-                setup_packet: SetupPacket::set_bus_address(self.bus_address),
+                setup_packet: SetupPacket::set_bus_address(self.bus_address.get()),
             },
             Stage::ReadDeviceDescriptor => at_new_bus_address(SetupPacket::get_descriptor(
                 DEVICE,
@@ -595,11 +595,13 @@ impl Enumeration {
     /// ```
     /// use universal_serial_bus_host::DescriptorError;
     /// use universal_serial_bus_host::descriptor::Speed;
+    /// use universal_serial_bus_host::device_state::BusAddress;
     /// use universal_serial_bus_host::enumeration::{
     ///     Enumeration, EnumerationErrorKind, EnumerationProgress, EnumerationStep,
     /// };
     ///
-    /// let enumeration = Enumeration::new(Speed::Full, 1).expect("1 is an address");
+    /// let bus_address = BusAddress::new(1).expect("1 is an address");
+    /// let enumeration = Enumeration::new(Speed::Full, bus_address);
     /// let Ok(EnumerationProgress::Continue(next)) = enumeration.advance(&[18, 1, 0, 2, 0, 0, 0, 64]) else {
     ///     panic!("eight bytes of a full-speed device descriptor");
     /// };
@@ -738,6 +740,8 @@ impl Enumeration {
 pub(crate) mod verification {
     use super::{DeviceString, Enumeration, Stage};
     use crate::descriptor::{ConfigurationHeader, DeviceDescriptor, Speed};
+    use crate::device_state::BusAddress;
+    use crate::device_state::verification::any_bus_address;
 
     fn any_device() -> DeviceDescriptor {
         DeviceDescriptor {
@@ -809,7 +813,7 @@ pub(crate) mod verification {
         Enumeration {
             stage,
             speed: any_speed(),
-            bus_address: kani::any(),
+            bus_address: any_bus_address(),
             read_strings: kani::any(),
             control_maximum_packet_bytes: kani::any(),
             control_packet_size_code: kani::any(),
@@ -818,7 +822,7 @@ pub(crate) mod verification {
 
     impl Enumeration {
         /// The address `SET_ADDRESS` assigns.
-        pub(crate) fn bus_address(&self) -> u8 {
+        pub(crate) fn bus_address(&self) -> BusAddress {
             self.bus_address
         }
 
@@ -864,7 +868,7 @@ mod tests {
     use crate::boot_keyboard::{BootKeyboard, find_boot_keyboard};
     use crate::boot_mouse::find_boot_mouse;
     use crate::communications_device::find_abstract_control_model;
-    use crate::device_state::{BusAddress, DeviceEvent, DeviceState};
+    use crate::device_state::{DeviceEvent, DeviceState, MAXIMUM_BUS_ADDRESS};
     use crate::hub::{HubDescriptor, PortStatus, StatusChange, find_hub};
     use crate::human_interface_device::find_human_interface_device;
     use crate::mass_storage::find_mass_storage;
@@ -941,8 +945,12 @@ mod tests {
         }
     }
 
+    fn address(bus_address: u8) -> BusAddress {
+        BusAddress::new(bus_address).unwrap()
+    }
+
     fn plan(speed: Speed) -> Enumeration {
-        Enumeration::new(speed, 5).unwrap()
+        Enumeration::new(speed, address(5))
     }
 
     /// **The captured QEMU keyboard, enumerated from its replies alone**, ends at the same
@@ -953,7 +961,7 @@ mod tests {
         let mut transfers = Vec::new();
         let (enumerated, configuration) =
             run(plan(Speed::Full), &qemu_keyboard(), &mut transfers).unwrap();
-        assert_eq!(enumerated.bus_address, 5);
+        assert_eq!(enumerated.bus_address, address(5));
         assert_eq!(enumerated.control_maximum_packet_bytes, 8);
         assert_eq!(
             enumerated.device_descriptor,
@@ -1032,18 +1040,15 @@ mod tests {
         assert_eq!(enumerated.control_maximum_packet_bytes, 512);
     }
 
-    /// Only addresses 1 to 127 are accepted, and the plan's address is the one `SET_ADDRESS`
-    /// carries and every later transfer goes to.
+    /// The plan's address, here the lowest and the highest, is the one `SET_ADDRESS` carries and
+    /// every later transfer goes to.
     #[test]
-    fn only_an_assignable_bus_address_is_accepted() {
-        assert_eq!(Enumeration::new(Speed::Full, 0), None);
-        assert_eq!(Enumeration::new(Speed::Full, 128), None);
-        assert_eq!(Enumeration::new(Speed::Full, 255), None);
-        for bus_address in [1, 127] {
+    fn the_plan_assigns_and_uses_the_bus_address_it_is_given() {
+        for bus_address in [1, MAXIMUM_BUS_ADDRESS] {
             let mut transfers = Vec::new();
-            let enumeration = Enumeration::new(Speed::Full, bus_address).unwrap();
+            let enumeration = Enumeration::new(Speed::Full, address(bus_address));
             let (enumerated, _) = run(enumeration, &qemu_keyboard(), &mut transfers).unwrap();
-            assert_eq!(enumerated.bus_address, bus_address);
+            assert_eq!(enumerated.bus_address, address(bus_address));
             assert_eq!(
                 transfers[1].setup_packet,
                 SetupPacket::set_bus_address(bus_address)
@@ -1577,9 +1582,9 @@ mod tests {
             configuration: &HUB_CONFIGURATION,
             strings: &[],
         };
-        let plan_for_hub = Enumeration::new(Speed::Full, 1).unwrap();
+        let plan_for_hub = Enumeration::new(Speed::Full, address(1));
         let (hub, configuration) = run(plan_for_hub, &hub_device, &mut Vec::new()).unwrap();
-        assert_eq!(hub.bus_address, 1);
+        assert_eq!(hub.bus_address, address(1));
         assert!(find_hub(configuration).is_ok());
 
         // QEMU's eight-port hub descriptor, then a change on port 3 alone.
@@ -1600,9 +1605,9 @@ mod tests {
             strings: &[],
         };
         let mut transfers = Vec::new();
-        let plan_for_mouse = Enumeration::new(speed, 2).unwrap();
+        let plan_for_mouse = Enumeration::new(speed, address(2));
         let (mouse, configuration) = run(plan_for_mouse, &mouse_device, &mut transfers).unwrap();
-        assert_eq!(mouse.bus_address, 2);
+        assert_eq!(mouse.bus_address, address(2));
         assert_eq!(mouse.control_maximum_packet_bytes, 8);
         let addresses: Vec<(u8, u16)> = transfers
             .iter()
@@ -1649,7 +1654,7 @@ mod tests {
             }
         }
         let enumerated = enumerated.expect("a plan ends within nine steps");
-        let bus_address = BusAddress::new(enumerated.bus_address).unwrap();
+        let bus_address = enumerated.bus_address;
         assert_eq!(state, DeviceState::Addressed { bus_address });
         let configured = state
             .transition(DeviceEvent::SetConfiguration {
@@ -1664,12 +1669,12 @@ mod tests {
     /// Controller Interface does with its Address Device command, puts no `SET_ADDRESS` on the
     /// wire from the plan. It reports the address it chose, and every later transfer goes there,
     /// the device tracked in `device_state` takes that address, and the device the plan ends in
-    /// carries it. The report is refused at every other step and for an address `SET_ADDRESS`
-    /// could not carry.
+    /// carries it. The report is refused at every other step.
     #[test]
     fn a_host_controller_may_carry_out_the_bus_address_step_itself() {
         // The controller's choice, unlike the 5 the plan was begun with.
         const CHOSEN: u8 = 9;
+        let chosen = address(CHOSEN);
         let device = qemu_keyboard();
         let mut state = DeviceState::Attached
             .transition(DeviceEvent::PowerOn)
@@ -1681,14 +1686,6 @@ mod tests {
         let mut enumerated = None;
         for _ in 0..9 {
             if enumeration.step() == EnumerationStep::SetBusAddress {
-                for refused in [DEFAULT_BUS_ADDRESS, MAXIMUM_BUS_ADDRESS + 1, u8::MAX] {
-                    assert_eq!(enumeration.note_bus_address_assigned(refused), None);
-                }
-                let highest = enumeration.note_bus_address_assigned(MAXIMUM_BUS_ADDRESS);
-                assert_eq!(
-                    highest.map(|plan| plan.bus_address),
-                    Some(MAXIMUM_BUS_ADDRESS)
-                );
                 // Address Device: the controller sends `SET_ADDRESS` with its own choice.
                 answering_at = CHOSEN;
                 state = state
@@ -1696,10 +1693,10 @@ mod tests {
                         bus_address: CHOSEN,
                     })
                     .unwrap();
-                enumeration = enumeration.note_bus_address_assigned(CHOSEN).unwrap();
+                enumeration = enumeration.note_bus_address_assigned(chosen).unwrap();
                 continue;
             }
-            assert_eq!(enumeration.note_bus_address_assigned(CHOSEN), None);
+            assert_eq!(enumeration.note_bus_address_assigned(chosen), None);
             let transfer = enumeration.transfer();
             assert_eq!(transfer.bus_address, answering_at);
             assert_eq!(state.bus_address(), Some(transfer.bus_address));
@@ -1716,7 +1713,7 @@ mod tests {
             }
         }
         let enumerated = enumerated.expect("a plan ends within nine steps");
-        assert_eq!(enumerated.bus_address, CHOSEN);
+        assert_eq!(enumerated.bus_address, chosen);
         assert_eq!(
             wire,
             [(0, 6), (CHOSEN, 6), (CHOSEN, 6), (CHOSEN, 6)],

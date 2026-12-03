@@ -230,8 +230,8 @@ without strings, through up to nine steps, each answered by up to 20 bytes the s
   `SET_ADDRESS` goes to address 0, `SET_ADDRESS` carries the plan's address and is issued once,
   and every transfer after it goes to that address.
 - `a_host_controller_bus_address_step_is_taken_only_in_place_of_set_bus_address`: a host controller's
-  report of its own address step moves the plan on only where `SET_ADDRESS` stands and only for
-  an address from 1 to 127, and every transfer after it goes to the address the controller
+  report of its own address step moves the plan on only where `SET_ADDRESS` stands, for any
+  address from 1 to 127, and every transfer after it goes to the address the controller
   reported.
 
 Two are about the device states of chapter 9, and need no bound, since every state and event is
