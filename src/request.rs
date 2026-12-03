@@ -2,8 +2,8 @@
 //!
 //! Every control transfer opens with eight bytes saying who the request is for, what it is, and
 //! how much data follows in which direction. A host controller carries them as the immediate data
-//! of a setup-stage transfer request block (TRB), which is why [`SetupPacket::to_u64`] exists: the packet is one little-
-//! endian quadword there.
+//! of a setup-stage transfer request block (TRB), which is why [`SetupPacket::to_u64`] exists: the
+//! packet is one little-endian quadword there.
 
 /// `bmRequestType` bit 7: data flows device to host.
 const DEVICE_TO_HOST: u8 = 0x80;
@@ -94,7 +94,8 @@ impl RequestType {
     /// ```
     /// use universal_serial_bus_host::request::{Direction, Recipient, RequestKind, RequestType};
     ///
-    /// let to_interface = RequestType::new(Direction::HostToDevice, RequestKind::Class, Recipient::Interface);
+    /// let to_interface =
+    ///     RequestType::new(Direction::HostToDevice, RequestKind::Class, Recipient::Interface);
     /// assert_eq!(to_interface.get(), 0x21);
     /// ```
     pub const fn new(direction: Direction, kind: RequestKind, recipient: Recipient) -> RequestType {
@@ -166,7 +167,8 @@ impl RequestType {
     /// ```
     /// use universal_serial_bus_host::request::{Direction, SetupPacket};
     ///
-    /// assert_eq!(SetupPacket::get_descriptor(1, 0, 18).request_type.direction(), Direction::DeviceToHost);
+    /// let packet = SetupPacket::get_descriptor(1, 0, 18);
+    /// assert_eq!(packet.request_type.direction(), Direction::DeviceToHost);
     /// ```
     pub const fn direction(self) -> Direction {
         if self.0 & DEVICE_TO_HOST != 0 {
