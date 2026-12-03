@@ -15,7 +15,7 @@ sentence beside it.
 - The configuration the plan reads is what each class module's match reads, unchanged, and a
   hub's port status names the speed at which the plan begins for a device behind that hub. Tests
   enumerate a device of each class, a device behind a hub, and a device tracked in `device_state`.
-- `Enumeration::bus_address_assigned` takes the address a host controller chose when it sends
+- `Enumeration::note_bus_address_assigned` takes the address a host controller chose when it sends
   `SET_ADDRESS` itself, as an Extensible Host Controller Interface's Address Device command does.
   The plan goes on at that address, and Kani proves the report is taken only in place of
   `SET_ADDRESS`.
@@ -68,7 +68,7 @@ sentence beside it.
   report. Its tests read QEMU's `usb-mouse` configuration and reports, captured from a Linux guest.
 - The `mass_storage` class module: `find_mass_storage` matches a bulk-only interface's
   two bulk endpoints on `ConfigurationWalk` and reports its command set, and `MassStorageError`
-  wraps a `DescriptorError` for a refused configuration. `bulk_only_reset` and
+  wraps a `DescriptorError` for a refused configuration. `bulk_only_mass_storage_reset` and
   `get_maximum_logical_unit` build the class requests, `CommandBlockWrapper` builds the wrapper
   around each command, and `check_status` refuses a status that section 6.3 calls not valid or
   not meaningful, as a `CommandStatusError`. Its tests read QEMU's `usb-storage` configurations and
@@ -82,7 +82,7 @@ sentence beside it.
 - The `communications_device` class module, a serial port on the abstract control model:
   `find_abstract_control_model` matches the communications interface, its notification endpoint
   and the data interface its union names with that interface's bulk pair. It refuses with
-  `CommunicationsDeviceError`, which wraps `DescriptorError`. It builds `SET_LINE_CODING`,
+  `AbstractControlModelError`, which wraps `DescriptorError`. It builds `SET_LINE_CODING`,
   `GET_LINE_CODING`, `SET_CONTROL_LINE_STATE` and `SEND_BREAK`, reads and writes `LineCoding`, and
   reads the `SERIAL_STATE` notification as a `SerialState`. Three Kani harnesses prove the match
   and both readers.
@@ -117,16 +117,16 @@ sentence beside it.
   `clear_port_suspend`. `PortFeature`, `set_port_feature` and `clear_port_feature`, which could
   build a pair the specification does not define, are gone. `PortStatus` and `HubStatus` give their
   whole words with `status_word` and `change_word`.
-- The `hub` module brings a port up as well as reading it. `power_on_every_port` powers a hub's
-  ports. `PortConnection` (`new`, `after_status_change`, `port`, `next_action`, `consume`, with `PortAction`,
-  `PortProgress` and `PortConnectionError`) debounces a connection, resets the port, and waits for
-  the reset to end and the device to recover, clearing every change bit on the way. A host thus
-  follows chapter 11's timing without writing it. The timing constants are
-  `CONNECTION_DEBOUNCE_MILLISECONDS`, `DEBOUNCE_TIMEOUT_MILLISECONDS`, `RESET_POLL_MILLISECONDS`,
-  `RESET_TIMEOUT_MILLISECONDS` and `RESET_RECOVERY_MILLISECONDS`. Each comes from USB 2.0 or
-  OpenBSD, except the debounce limit of ten intervals, which is the crate's own. A
-  fourth harness proves each step of the plan total and in bounds. The configuration fuzz target
-  reaches it too.
+- The `hub` module brings a port up as well as reading it. `power_on_all_ports` powers a hub's
+  ports. `PortConnection` (`new`, `after_status_change`, `port`, `action`, `advance`, with
+  `PortAction`, `PortProgress` and `PortConnectionError`) debounces a connection, resets the
+  port, and waits for the reset to end and the device to recover, clearing every change bit on the
+  way. A host thus follows chapter 11's timing without writing it. The timing constants are
+  `CONNECTION_DEBOUNCE_MILLISECONDS`, `CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS`,
+  `RESET_POLL_MILLISECONDS`, `RESET_TIMEOUT_MILLISECONDS` and `RESET_RECOVERY_MILLISECONDS`. Each
+  comes from USB 2.0 or OpenBSD, except the debounce limit of ten intervals, which is the crate's
+  own. A fourth harness proves each step of the plan total and in bounds. The configuration fuzz
+  target reaches it too.
 - `ReportField::usages` yields every usage of a field in item order, as a `Usages` iterator that
   expands each `Usage Minimum` to `Usage Maximum` range as the caller reads it. A field may mix
   single usages and ranges and carry any number of either. `ReportField<'a>` and `MainItem<'a>`
@@ -137,7 +137,7 @@ sentence beside it.
   before, and a range across two usage pages (`UsageRangeAcrossPages`).
 - `CommandBlockWrapper::new` refuses an empty command block, or one past 16 bytes, as a
   `CommandBlockError`, and takes its logical unit as a `LogicalUnit`, a number from 0 to 15.
-  `maximum_logical_unit` answers a `LogicalUnit`, or a `MaximumLogicalUnitError` that names a reply
+  `highest_logical_unit` answers a `LogicalUnit`, or a `MaximumLogicalUnitError` that names a reply
   of the wrong length or a number above 15. Each answered `None` for several causes before.
 - `set_control_line_state` takes `ControlLines`, which names data terminal ready and request to
   send, in place of two bare flags.

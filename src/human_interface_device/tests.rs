@@ -7,9 +7,9 @@ use std::vec::Vec;
 
 use super::{
     COLLECTION_APPLICATION, COLLECTION_PHYSICAL, FieldKind, HumanInterfaceDevice,
-    HumanInterfaceDeviceError, ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_PUSH_DEPTH, MainItem,
-    ReportDescriptorError, ReportField, Usage, find_human_interface_device, get_report_descriptor,
-    items, main_items,
+    HumanInterfaceDeviceError, ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_SAVED_GLOBAL_STATES,
+    MainItem, ReportDescriptorError, ReportField, Usage, find_human_interface_device,
+    get_report_descriptor, items, main_items,
 };
 use crate::descriptor::DescriptorError;
 
@@ -304,12 +304,12 @@ fn items_of_every_size_and_a_long_item_are_read() {
     assert_eq!(lengths, [0, 1, 2, 4, 2, 0]);
     let offsets: Vec<_> = read.iter().map(|item| item.offset).collect();
     assert_eq!(offsets, [0, 1, 3, 6, 11, 16]);
-    assert_eq!(read[2].unsigned(), Some(0xff00));
-    assert_eq!(read[2].signed(), Some(-256));
-    assert_eq!(read[3].unsigned(), Some(0x0403_0201));
+    assert_eq!(read[2].to_u32(), Some(0xff00));
+    assert_eq!(read[2].to_i32(), Some(-256));
+    assert_eq!(read[3].to_u32(), Some(0x0403_0201));
     assert_eq!((read[4].item_type, read[4].tag), (ItemType::Long, 0x10));
     assert_eq!(read[5].item_type, ItemType::Reserved);
-    assert_eq!(read[0].unsigned(), Some(0));
+    assert_eq!(read[0].to_u32(), Some(0));
 }
 
 #[test]
@@ -424,11 +424,11 @@ fn every_refusal_names_the_item_it_refused() {
     );
     assert_eq!(refused(&[0x05]), Truncated { offset: 0 });
 
-    let pushes = [0xa4; MAXIMUM_PUSH_DEPTH + 1];
+    let pushes = [0xa4; MAXIMUM_SAVED_GLOBAL_STATES + 1];
     assert_eq!(
         refused(&pushes),
-        PushTooDeep {
-            offset: MAXIMUM_PUSH_DEPTH
+        TooManySavedGlobalStates {
+            offset: MAXIMUM_SAVED_GLOBAL_STATES
         }
     );
     let collections = [0xa0; MAXIMUM_COLLECTION_DEPTH + 1];
@@ -449,8 +449,8 @@ fn the_parse_stops_after_a_refusal_and_bounds_hold_exactly_at_their_limits() {
     let mut nested = [0xa0; MAXIMUM_COLLECTION_DEPTH * 2];
     nested[MAXIMUM_COLLECTION_DEPTH..].fill(0xc0);
     assert_eq!(parse_len(&nested), Some(MAXIMUM_COLLECTION_DEPTH * 2));
-    let mut balanced = [0xa4; MAXIMUM_PUSH_DEPTH * 2];
-    balanced[MAXIMUM_PUSH_DEPTH..].fill(0xb4);
+    let mut balanced = [0xa4; MAXIMUM_SAVED_GLOBAL_STATES * 2];
+    balanced[MAXIMUM_SAVED_GLOBAL_STATES..].fill(0xb4);
     assert_eq!(parse_len(&balanced), Some(0));
 }
 
@@ -757,8 +757,8 @@ fn refusals_print_one_line_naming_their_place() {
         ),
         (UnclosedCollection, "a collection is still open at the end"),
         (
-            PushTooDeep { offset: 4 },
-            "the push at byte 4 is past the 4 saved states allowed",
+            TooManySavedGlobalStates { offset: 4 },
+            "the push at byte 4 is past the 4 saved global states allowed",
         ),
         (
             PopWithoutPush { offset: 0 },

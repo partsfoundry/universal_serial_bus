@@ -12,7 +12,7 @@
 //! A device found behind a port is enumerated the way any device is: after the port is reset and
 //! enabled, the device answers at address 0, and the host follows the plan of
 //! [`crate::enumeration`] at the speed [`PortStatus::speed`] names. This module holds only what
-//! chapter 11 adds, including the timing that brings a port to that point. [`power_on_every_port`]
+//! chapter 11 adds, including the timing that brings a port to that point. [`power_on_all_ports`]
 //! powers the ports. [`PortConnection`] takes one port from a connection through the debounce, the
 //! reset and the reset recovery, and names each request and each wait for the host to carry out.
 //!
@@ -75,7 +75,7 @@ pub const HUB_DESCRIPTOR_HEADER_BYTES: usize = 7;
 pub const MAXIMUM_HUB_DESCRIPTOR_BYTES: u16 = 7 + 32 + 32;
 /// How many bytes a hub's or a port's `GET_STATUS` reply holds (USB 2.0 sections 11.24.2.6 and
 /// 11.24.2.7): the status word, then the change word.
-pub const STATUS_BYTES: usize = 4;
+pub const STATUS_REPLY_BYTES: usize = 4;
 
 /// The class request `CLEAR_TT_BUFFER` (USB 2.0 Table 11-16, section 11.24.2.3), named for the
 /// transaction translator step this crate leaves for later. No function here builds it.
@@ -205,9 +205,9 @@ pub enum StatusReplyError {
     #[non_exhaustive]
     ReservedBits {
         /// The first word of the reply, `wHubStatus` or `wPortStatus`.
-        status: u16,
+        status_word: u16,
         /// The second word of the reply, `wHubChange` or `wPortChange`.
-        change: u16,
+        change_word: u16,
     },
 }
 
@@ -219,9 +219,12 @@ impl core::fmt::Display for StatusReplyError {
                 f,
                 "status reply of {received_bytes} bytes is shorter than its four bytes"
             ),
-            Self::ReservedBits { status, change } => write!(
+            Self::ReservedBits {
+                status_word,
+                change_word,
+            } => write!(
                 f,
-                "status reply sets reserved bits: status {status:#06x}, change {change:#06x}"
+                "status reply sets reserved bits: status {status_word:#06x}, change {change_word:#06x}"
             ),
         }
     }
@@ -343,8 +346,8 @@ pub fn find_hub(configuration: &[u8]) -> Result<Hub, HubError> {
                 first_hub_interface = first_hub_interface.or(Some(interface.number));
             }
             WalkedDescriptor::Endpoint {
-                interface,
-                endpoint,
+                interface_descriptor: interface,
+                endpoint_descriptor: endpoint,
                 ..
             } if is_hub(&interface)
                 && endpoint.transfer_type() == TransferType::Interrupt
@@ -754,17 +757,20 @@ fn status_words(
     defined_status: u16,
     defined_change: u16,
 ) -> Result<(u16, u16), StatusReplyError> {
-    if bytes.len() < STATUS_BYTES {
+    if bytes.len() < STATUS_REPLY_BYTES {
         return Err(StatusReplyError::Truncated {
             received_bytes: bytes.len(),
         });
     }
-    let status = u16::from_le_bytes([bytes[0], bytes[1]]);
-    let change = u16::from_le_bytes([bytes[2], bytes[3]]);
-    if status & !defined_status != 0 || change & !defined_change != 0 {
-        return Err(StatusReplyError::ReservedBits { status, change });
+    let status_word = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let change_word = u16::from_le_bytes([bytes[2], bytes[3]]);
+    if status_word & !defined_status != 0 || change_word & !defined_change != 0 {
+        return Err(StatusReplyError::ReservedBits {
+            status_word,
+            change_word,
+        });
     }
-    Ok((status, change))
+    Ok((status_word, change_word))
 }
 
 /// **A change bit of a port** (USB 2.0 Table 11-22): each stays set until the host clears it with
@@ -775,7 +781,9 @@ fn status_words(
 pub enum PortChange {
     /// `C_PORT_CONNECTION`, bit 0: a device was plugged in or unplugged.
     Connection,
-    /// `C_PORT_ENABLE`, bit 1: the hub disabled the port on an error.
+    /// `C_PORT_ENABLE`, bit 1: the hub disabled the port because of an error on it (USB 2.0
+    /// section 11.24.2.7.2.2). Enabling a port, or disabling it with [`clear_port_enable`], does
+    /// not report this.
     Enable,
     /// `C_PORT_SUSPEND`, bit 2: the device finished resuming.
     Suspend,
@@ -837,8 +845,8 @@ impl PortStatus {
     ///
     /// # Errors
     ///
-    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
-    /// [`StatusReplyError::ReservedBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_REPLY_BYTES`] bytes,
+    /// and [`StatusReplyError::ReservedBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
     /// `wPortChange` sets a bit above 4.
     ///
     /// # Examples
@@ -1102,8 +1110,8 @@ impl HubStatus {
     ///
     /// # Errors
     ///
-    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_BYTES`] bytes, and
-    /// [`StatusReplyError::ReservedBits`] when either word sets a bit above 1.
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_REPLY_BYTES`] bytes,
+    /// and [`StatusReplyError::ReservedBits`] when either word sets a bit above 1.
     ///
     /// # Examples
     ///
@@ -1255,7 +1263,7 @@ pub const fn get_hub_status() -> SetupPacket {
         request: GET_STATUS,
         value: 0,
         index: 0,
-        length: STATUS_BYTES as u16,
+        length: STATUS_REPLY_BYTES as u16,
     }
 }
 
@@ -1299,7 +1307,7 @@ pub const fn get_port_status(port: NonZeroU8) -> SetupPacket {
         request: GET_STATUS,
         value: 0,
         index: port.get() as u16,
-        length: STATUS_BYTES as u16,
+        length: STATUS_REPLY_BYTES as u16,
     }
 }
 
@@ -1327,7 +1335,7 @@ const fn clear_port_feature(port: NonZeroU8, selector: u16) -> SetupPacket {
 }
 
 /// **`SetPortFeature(PORT_POWER)` on `port`** (USB 2.0 section 11.24.2.13): powers the port.
-/// [`power_on_every_port`] builds it for every port of a hub.
+/// [`power_on_all_ports`] builds it for every port of a hub.
 ///
 /// # Examples
 ///
@@ -1362,8 +1370,9 @@ pub const fn clear_port_power(port: NonZeroU8) -> SetupPacket {
     clear_port_feature(port, PORT_POWER_SELECTOR)
 }
 
-/// **`SetPortFeature(PORT_RESET)` on `port`** (USB 2.0 section 11.24.2.13): resets the port,
-/// which enables it when the reset ends. Nothing clears it: the hub does.
+/// **`SetPortFeature(PORT_RESET)` on `port`** (USB 2.0 section 11.24.2.13): starts a reset of
+/// the device on the port. The hub ends the reset itself, enables the port and reports
+/// [`PortChange::Reset`]; no request clears `PORT_RESET`.
 ///
 /// # Examples
 ///
@@ -1381,7 +1390,8 @@ pub const fn set_port_reset(port: NonZeroU8) -> SetupPacket {
 }
 
 /// **`ClearPortFeature(PORT_ENABLE)` on `port`** (USB 2.0 section 11.24.2.2): disables the
-/// port. Nothing sets it: only a reset enables a port.
+/// port, so no traffic passes through it. No request enables a port again but a reset
+/// ([`set_port_reset`]).
 ///
 /// # Examples
 ///
@@ -1416,8 +1426,9 @@ pub const fn set_port_suspend(port: NonZeroU8) -> SetupPacket {
     set_port_feature(port, PORT_SUSPEND_SELECTOR)
 }
 
-/// **`ClearPortFeature(PORT_SUSPEND)` on `port`** (USB 2.0 section 11.24.2.2): resumes the
-/// port, which reports [`PortChange::Suspend`] when the resume ends.
+/// **`ClearPortFeature(PORT_SUSPEND)` on `port`** (USB 2.0 section 11.24.2.2): starts to
+/// resume the suspended device on the port. The hub reports [`PortChange::Suspend`] when the
+/// resume ends.
 ///
 /// # Examples
 ///
@@ -1466,7 +1477,7 @@ pub const CONNECTION_DEBOUNCE_MILLISECONDS: u16 = 100;
 /// second, ten debounce intervals. The specification sets no limit, and neither OpenBSD nor
 /// FreeBSD bounds a debounce, since each waits once and then resets. Ten tries is the bound
 /// OpenBSD's `usbd_reset_port` (`sys/dev/usb/usb_subr.c`) gives a reset.
-pub const DEBOUNCE_TIMEOUT_MILLISECONDS: u16 = 1000;
+pub const CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS: u16 = 1000;
 /// **How often [`PortConnection`] reads a port's status while the hub resets it**: every 10
 /// milliseconds, the shortest reset a hub drives, which USB 2.0 section 7.1.7.5 names `TDRST`, so
 /// the first read comes no earlier than a reset can end.
@@ -1497,37 +1508,35 @@ pub const RESET_RECOVERY_MILLISECONDS: u16 = 250;
 /// QEMU's `usb-hub`, with eight ports:
 ///
 /// ```
-/// use universal_serial_bus_host::hub::{HubDescriptor, power_on_every_port};
+/// use universal_serial_bus_host::hub::{HubDescriptor, power_on_all_ports};
 ///
 /// let hub = HubDescriptor::parse(&[10, 0x29, 8, 0x0a, 0, 1, 0, 0, 0, 0xff]).unwrap();
-/// let requests: Vec<_> = power_on_every_port(&hub).map(|p| p.to_le_bytes()).collect();
+/// let requests: Vec<_> = power_on_all_ports(&hub).map(|p| p.to_le_bytes()).collect();
 /// assert_eq!(requests.len(), 8);
 /// assert_eq!(requests[7], [0x23, 3, 8, 0, 8, 0, 0, 0]);
 /// ```
 #[doc(alias = "PORT_POWER")]
-pub fn power_on_every_port(
-    descriptor: &HubDescriptor,
-) -> impl Iterator<Item = SetupPacket> + use<> {
+pub fn power_on_all_ports(descriptor: &HubDescriptor) -> impl Iterator<Item = SetupPacket> + use<> {
     (1..=descriptor.ports)
         .filter_map(NonZeroU8::new)
         .map(set_port_power)
 }
 
-/// **What [`PortConnection::next_action`] asks the host to do.**
+/// **What [`PortConnection::action`] asks the host to do.**
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortAction {
     /// Send this request to the hub's control endpoint, then hand the data stage's bytes to
-    /// [`PortConnection::consume`]: the four bytes of a [`get_port_status`], or none for the
+    /// [`PortConnection::advance`]: the four bytes of a [`get_port_status`], or none for the
     /// requests that carry no data stage.
     Request(SetupPacket),
-    /// Wait this many milliseconds, then call [`PortConnection::consume`] with no bytes.
+    /// Wait this many milliseconds, then call [`PortConnection::advance`] with no bytes.
     Wait {
         /// How long to wait.
         milliseconds: u16,
     },
 }
 
-/// **What [`PortConnection::consume`] answers**: the plan with its next action, or how the port
+/// **What [`PortConnection::advance`] answers**: the plan with its next action, or how the port
 /// ended.
 ///
 /// A later release may report how a port ended in a new way, such as a change read during a
@@ -1536,7 +1545,7 @@ pub enum PortAction {
 #[must_use = "the plan continues only through the value `Continue` carries"]
 #[non_exhaustive]
 pub enum PortProgress {
-    /// Carry out the returned plan's [`PortConnection::next_action`].
+    /// Carry out the returned plan's [`PortConnection::action`].
     Continue(PortConnection),
     /// The port is reset and enabled and the reset recovery time has passed: a device at `speed`
     /// answers at address 0, and the host enumerates it. A plan started with
@@ -1578,11 +1587,11 @@ pub enum PortProgress {
 #[non_exhaustive]
 pub enum PortConnectionError {
     /// A `GET_STATUS` reply was refused.
-    Status(StatusReplyError),
-    /// The port has no power. Power it with [`power_on_every_port`] first.
+    StatusReply(StatusReplyError),
+    /// The port has no power. Power it with [`power_on_all_ports`] first.
     NotPowered,
     /// The connection did not hold still for [`CONNECTION_DEBOUNCE_MILLISECONDS`] within
-    /// [`DEBOUNCE_TIMEOUT_MILLISECONDS`].
+    /// [`CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS`].
     ConnectionUnstable,
     /// The hub did not report the end of the reset (`C_PORT_RESET`) within
     /// [`RESET_TIMEOUT_MILLISECONDS`]. It may still be resetting the port, or it may have enabled
@@ -1594,9 +1603,9 @@ pub enum PortConnectionError {
 }
 
 impl From<StatusReplyError> for PortConnectionError {
-    /// The refused status reply, as [`PortConnectionError::Status`].
+    /// The refused status reply, as [`PortConnectionError::StatusReply`].
     fn from(refusal: StatusReplyError) -> PortConnectionError {
-        PortConnectionError::Status(refusal)
+        PortConnectionError::StatusReply(refusal)
     }
 }
 
@@ -1605,12 +1614,12 @@ impl From<StatusReplyError> for PortConnectionError {
 impl core::fmt::Display for PortConnectionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Status(refusal) => refusal.fmt(f),
+            Self::StatusReply(refusal) => refusal.fmt(f),
             Self::NotPowered => f.write_str("the port has no power"),
             Self::ConnectionUnstable => write!(
                 f,
                 "the connection did not hold still for {CONNECTION_DEBOUNCE_MILLISECONDS} \
-                 milliseconds in {DEBOUNCE_TIMEOUT_MILLISECONDS} milliseconds"
+                 milliseconds in {CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS} milliseconds"
             ),
             Self::ResetTimedOut => f.write_str("the hub did not end the port's reset in time"),
             Self::NotEnabled => f.write_str("the reset ended with the port disabled"),
@@ -1667,14 +1676,14 @@ pub(crate) enum Stage {
 /// this port.
 ///
 /// It is pure computation: it builds each request and reads each reply, and the host carries the
-/// requests and keeps the time. [`PortConnection::consume`] takes the plan by value, so a plan
+/// requests and keeps the time. [`PortConnection::advance`] takes the plan by value, so a plan
 /// that has ended cannot be driven further. Every request it builds goes to its own port.
 ///
 /// Start one with [`PortConnection::new`] for each port after the hub is powered on, and with
 /// [`PortConnection::after_status_change`] for each port the status change endpoint names
 /// ([`HubDescriptor::status_changes`]). Only one device may answer at address 0 at a time, so a
 /// host brings up one port and enumerates its device to the end of `SET_ADDRESS` before it resets
-/// the next. [`PortConnection::next_action`] shows the host's loop.
+/// the next. [`PortConnection::action`] shows the host's loop.
 ///
 /// The plan sets no limit on how many times it resets a port. A connection change read during a
 /// reset starts the debounce again, so a hub that reports a new connection during every reset
@@ -1732,7 +1741,7 @@ impl PortConnection {
     /// let mut status = [0x01, 0x01, 0x01, 0x00]; // connected and powered, connection changed
     /// let mut port = PortConnection::new(NonZeroU8::new(1).unwrap());
     /// let speed = loop {
-    ///     let reply: &[u8] = match port.next_action() {
+    ///     let reply: &[u8] = match port.action() {
     ///         PortAction::Request(packet) => match (packet.request, packet.value) {
     ///             (0, _) => &status,                    // GET_STATUS
     ///             (1, 16) => { status[2] &= !1; &[] }   // clear C_PORT_CONNECTION
@@ -1742,7 +1751,7 @@ impl PortConnection {
     ///         },
     ///         PortAction::Wait { milliseconds: _ } => &[], // the host sleeps here
     ///     };
-    ///     match port.consume(reply)? {
+    ///     match port.advance(reply)? {
     ///         PortProgress::Continue(next) => port = next,
     ///         PortProgress::Enabled { speed } => break speed,
     ///         other => panic!("{other:?}"),
@@ -1752,7 +1761,7 @@ impl PortConnection {
     /// # Ok(())
     /// # }
     /// ```
-    pub const fn next_action(&self) -> PortAction {
+    pub const fn action(&self) -> PortAction {
         match self.stage {
             Stage::ReadStatus(_) => PortAction::Request(get_port_status(self.port)),
             Stage::Clear { pending, .. } => {
@@ -1766,16 +1775,16 @@ impl PortConnection {
         }
     }
 
-    /// **Take the reply to [`PortConnection::next_action`]**: the bytes of a `GET_STATUS` reply,
+    /// **Take the reply to [`PortConnection::action`]**: the bytes of a `GET_STATUS` reply,
     /// or none after a request with no data stage or a wait.
     ///
     /// # Errors
     ///
-    /// [`PortConnectionError::Status`] when a status reply is refused. The other variants mean
+    /// [`PortConnectionError::StatusReply`] when a status reply is refused. The other variants mean
     /// the port cannot be brought up: no power, a connection that does not hold still, a reset
     /// that does not end, or one that ends with the port disabled. [`PortConnectionError`] says
     /// what state each leaves the port in.
-    pub fn consume(self, reply: &[u8]) -> Result<PortProgress, PortConnectionError> {
+    pub fn advance(self, reply: &[u8]) -> Result<PortProgress, PortConnectionError> {
         let port = self.port;
         let next = |stage| Ok(PortProgress::Continue(PortConnection { port, stage }));
         match self.stage {
@@ -1863,7 +1872,7 @@ fn decide(
                 } else {
                     Ok(PortProgress::Empty)
                 }
-            } else if elapsed >= DEBOUNCE_TIMEOUT_MILLISECONDS {
+            } else if elapsed >= CONNECTION_DEBOUNCE_TIMEOUT_MILLISECONDS {
                 Err(PortConnectionError::ConnectionUnstable)
             } else {
                 next(Stage::Wait {

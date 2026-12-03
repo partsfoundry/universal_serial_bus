@@ -50,7 +50,7 @@ const GET_DESCRIPTOR: u8 = 6;
 pub const MAXIMUM_COLLECTION_DEPTH: usize = 16;
 
 /// How many global states `Push` may save at once here (HID 1.11 section 6.2.2.7 sets no bound).
-pub const MAXIMUM_PUSH_DEPTH: usize = 4;
+pub const MAXIMUM_SAVED_GLOBAL_STATES: usize = 4;
 
 /// The collection type of a physical collection (HID 1.11 section 6.2.2.6): data collected at
 /// one point, such as one sensor's axes.
@@ -343,7 +343,10 @@ pub fn find_human_interface_device(
                         .or(report_descriptor_bytes(bytes));
                 }
             }
-            WalkedDescriptor::Endpoint { endpoint, .. } if is_report_endpoint(&endpoint) => {
+            WalkedDescriptor::Endpoint {
+                endpoint_descriptor: endpoint,
+                ..
+            } if is_report_endpoint(&endpoint) => {
                 if let Some(reading) = candidate.as_mut() {
                     reading.endpoint = reading.endpoint.or(Some(endpoint));
                 }
@@ -469,9 +472,9 @@ pub enum ReportDescriptorError {
     },
     /// The report descriptor ended with a collection still open.
     UnclosedCollection,
-    /// A `Push` with [`MAXIMUM_PUSH_DEPTH`] global states already saved.
+    /// A `Push` with [`MAXIMUM_SAVED_GLOBAL_STATES`] global states already saved.
     #[non_exhaustive]
-    PushTooDeep {
+    TooManySavedGlobalStates {
         /// Where the item starts.
         offset: usize,
     },
@@ -529,9 +532,9 @@ impl core::fmt::Display for ReportDescriptorError {
                 )
             }
             Self::UnclosedCollection => f.write_str("a collection is still open at the end"),
-            Self::PushTooDeep { offset } => write!(
+            Self::TooManySavedGlobalStates { offset } => write!(
                 f,
-                "the push at byte {offset} is past the {MAXIMUM_PUSH_DEPTH} saved states allowed"
+                "the push at byte {offset} is past the {MAXIMUM_SAVED_GLOBAL_STATES} saved global states allowed"
             ),
             Self::PopWithoutPush { offset } => {
                 write!(f, "the pop at byte {offset} has no saved state to restore")
@@ -590,10 +593,10 @@ impl Item<'_> {
     ///
     /// // `Logical Maximum`, one byte: 0xff.
     /// let item = items(&[0x25, 0xff]).next().unwrap().unwrap();
-    /// assert_eq!(item.unsigned(), Some(255));
-    /// assert_eq!(item.signed(), Some(-1));
+    /// assert_eq!(item.to_u32(), Some(255));
+    /// assert_eq!(item.to_i32(), Some(-1));
     /// ```
-    pub fn unsigned(&self) -> Option<u32> {
+    pub fn to_u32(&self) -> Option<u32> {
         let data = self.data;
         if data.len() > 4 {
             return None;
@@ -605,8 +608,8 @@ impl Item<'_> {
 
     /// The data as a signed little-endian number, its top bit extended (section 6.2.2.7), or
     /// `None` for data longer than four bytes.
-    pub fn signed(&self) -> Option<i32> {
-        let unsigned = self.unsigned()?;
+    pub fn to_i32(&self) -> Option<i32> {
+        let unsigned = self.to_u32()?;
         Some(match self.data.len() {
             1 => i32::from(unsigned as u8 as i8),
             2 => i32::from(unsigned as u16 as i16),
@@ -941,7 +944,7 @@ struct PendingUsage {
 impl PendingUsage {
     fn from_item(item: &Item<'_>) -> PendingUsage {
         PendingUsage {
-            value: item.unsigned().unwrap_or(0),
+            value: item.to_u32().unwrap_or(0),
             extended: item.data.len() == 4,
         }
     }
@@ -1054,7 +1057,7 @@ impl Locals {
 pub struct MainItems<'a> {
     items: Items<'a>,
     globals: Globals,
-    saved: [Globals; MAXIMUM_PUSH_DEPTH],
+    saved: [Globals; MAXIMUM_SAVED_GLOBAL_STATES],
     saved_count: usize,
     locals: Locals,
     collection_depth: usize,
@@ -1104,7 +1107,7 @@ pub fn main_items(report_descriptor: &[u8]) -> MainItems<'_> {
     MainItems {
         items: items(report_descriptor),
         globals: Globals::default(),
-        saved: [Globals::default(); MAXIMUM_PUSH_DEPTH],
+        saved: [Globals::default(); MAXIMUM_SAVED_GLOBAL_STATES],
         saved_count: 0,
         locals: Locals::default(),
         collection_depth: 0,
@@ -1116,9 +1119,9 @@ pub fn main_items(report_descriptor: &[u8]) -> MainItems<'_> {
 /// [`ReportField::logical_maximum`]).
 fn maximum(item: &Item<'_>, minimum: i64) -> i64 {
     if minimum < 0 {
-        i64::from(item.signed().unwrap_or(0))
+        i64::from(item.to_i32().unwrap_or(0))
     } else {
-        i64::from(item.unsigned().unwrap_or(0))
+        i64::from(item.to_u32().unwrap_or(0))
     }
 }
 
@@ -1126,8 +1129,8 @@ impl<'a> MainItems<'a> {
     /// Apply a global item to the state.
     fn global(&mut self, item: &Item<'_>) -> Result<(), ReportDescriptorError> {
         let offset = item.offset;
-        let unsigned = item.unsigned().unwrap_or(0);
-        let signed = i64::from(item.signed().unwrap_or(0));
+        let unsigned = item.to_u32().unwrap_or(0);
+        let signed = i64::from(item.to_i32().unwrap_or(0));
         let globals = &mut self.globals;
         match item.tag {
             USAGE_PAGE => globals.usage_page = unsigned as u16,
@@ -1150,7 +1153,7 @@ impl<'a> MainItems<'a> {
                 let slot = self
                     .saved
                     .get_mut(self.saved_count)
-                    .ok_or(ReportDescriptorError::PushTooDeep { offset })?;
+                    .ok_or(ReportDescriptorError::TooManySavedGlobalStates { offset })?;
                 *slot = self.globals;
                 self.saved_count += 1;
             }
@@ -1219,7 +1222,7 @@ impl<'a> MainItems<'a> {
     /// The main item an item of type main is, with the state applied.
     fn main(&mut self, item: &Item<'_>) -> Result<MainItem<'a>, ReportDescriptorError> {
         let offset = item.offset;
-        let flags = item.unsigned().unwrap_or(0);
+        let flags = item.to_u32().unwrap_or(0);
         self.locals.finish(self.globals.usage_page)?;
         let main = match item.tag {
             INPUT | OUTPUT | FEATURE => {
@@ -1308,7 +1311,7 @@ mod tests;
 #[cfg(kani)]
 mod verification {
     use super::{
-        ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_PUSH_DEPTH, MainItem, PendingUsage,
+        ItemType, MAXIMUM_COLLECTION_DEPTH, MAXIMUM_SAVED_GLOBAL_STATES, MainItem, PendingUsage,
         ReportDescriptorError, Usage, Usages, find_human_interface_device, items, main_items,
     };
 
@@ -1379,7 +1382,7 @@ mod verification {
                             matches!(item.data.len(), 0 | 1 | 2 | 4),
                             "a short item's sizes"
                         );
-                        assert!(item.unsigned().is_some(), "short data is a number");
+                        assert!(item.to_u32().is_some(), "short data is a number");
                     }
                     position += header_bytes + item.data.len();
                 }
@@ -1419,7 +1422,7 @@ mod verification {
         parser.collection_depth = kani::any();
         kani::assume(parser.collection_depth <= MAXIMUM_COLLECTION_DEPTH);
         parser.saved_count = kani::any();
-        kani::assume(parser.saved_count <= MAXIMUM_PUSH_DEPTH);
+        kani::assume(parser.saved_count <= MAXIMUM_SAVED_GLOBAL_STATES);
         parser.locals.usage_count = kani::any();
         let range_open: bool = kani::any();
         if range_open {
@@ -1454,7 +1457,7 @@ mod verification {
             Some(Err(_)) => assert!(parser.finished, "nothing after a refusal"),
         }
         assert!(now <= MAXIMUM_COLLECTION_DEPTH);
-        assert!(parser.saved_count <= MAXIMUM_PUSH_DEPTH);
+        assert!(parser.saved_count <= MAXIMUM_SAVED_GLOBAL_STATES);
         // Not vacuous: a field is read with usages waiting.
         kani::cover!(matches!(read, Some(Ok(MainItem::Field(ref field))) if field.usage_count > 0));
     }

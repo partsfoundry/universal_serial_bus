@@ -66,8 +66,8 @@ fn walk(configuration: &[u8]) {
             match descriptor {
                 WalkedDescriptor::Interface(interface) => last = Some(interface),
                 WalkedDescriptor::Endpoint {
-                    interface,
-                    endpoint,
+                    interface_descriptor: interface,
+                    endpoint_descriptor: endpoint,
                     ..
                 } => {
                     assert_eq!(last, Some(interface));
@@ -88,8 +88,8 @@ fn walk(configuration: &[u8]) {
         assert!(mouse.maximum_packet_bytes >= 3);
     }
     if let Ok(storage) = find_mass_storage(configuration) {
-        assert!(storage.bulk_in & 0x80 != 0 && storage.bulk_in & 0x0f != 0);
-        assert!(storage.bulk_out & 0x80 == 0 && storage.bulk_out & 0x0f != 0);
+        assert!(storage.bulk_in_endpoint & 0x80 != 0 && storage.bulk_in_endpoint & 0x0f != 0);
+        assert!(storage.bulk_out_endpoint & 0x80 == 0 && storage.bulk_out_endpoint & 0x0f != 0);
         assert!(
             storage.bulk_in_maximum_packet_bytes != 0 && storage.bulk_out_maximum_packet_bytes != 0
         );
@@ -107,8 +107,8 @@ fn walk(configuration: &[u8]) {
         assert!(
             serial.notification_endpoint & 0x80 != 0 && serial.notification_endpoint & 0x0f != 0
         );
-        assert!(serial.bulk_in & 0x80 != 0 && serial.bulk_in & 0x0f != 0);
-        assert!(serial.bulk_out & 0x80 == 0 && serial.bulk_out & 0x0f != 0);
+        assert!(serial.bulk_in_endpoint & 0x80 != 0 && serial.bulk_in_endpoint & 0x0f != 0);
+        assert!(serial.bulk_out_endpoint & 0x80 == 0 && serial.bulk_out_endpoint & 0x0f != 0);
         assert!(serial.protocol <= MAXIMUM_SERIAL_PROTOCOL);
         assert!(
             serial.bulk_in_maximum_packet_bytes != 0 && serial.bulk_out_maximum_packet_bytes != 0

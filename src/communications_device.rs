@@ -93,7 +93,7 @@ pub const SERIAL_STATE_NOTIFICATION_BYTES: usize = 10;
 /// arm and a pattern on a variant's fields ends in `..`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum CommunicationsDeviceError {
+pub enum AbstractControlModelError {
     /// The configuration itself was refused, before the two interfaces were found.
     Descriptor(DescriptorError),
     /// The configuration has no interface of class 2, subclass 2 and a serial protocol (0 to 6) at
@@ -132,16 +132,16 @@ pub enum CommunicationsDeviceError {
     },
 }
 
-impl From<DescriptorError> for CommunicationsDeviceError {
-    /// The configuration's own refusal, as [`CommunicationsDeviceError::Descriptor`].
-    fn from(refusal: DescriptorError) -> CommunicationsDeviceError {
-        CommunicationsDeviceError::Descriptor(refusal)
+impl From<DescriptorError> for AbstractControlModelError {
+    /// The configuration's own refusal, as [`AbstractControlModelError::Descriptor`].
+    fn from(refusal: DescriptorError) -> AbstractControlModelError {
+        AbstractControlModelError::Descriptor(refusal)
     }
 }
 
 /// One line in lower case with no closing period, naming the field a variant carries. A refused
 /// configuration prints as its [`DescriptorError`] does.
-impl core::fmt::Display for CommunicationsDeviceError {
+impl core::fmt::Display for AbstractControlModelError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Descriptor(refusal) => refusal.fmt(f),
@@ -169,7 +169,7 @@ impl core::fmt::Display for CommunicationsDeviceError {
 
 /// A refused configuration prints as its own refusal, so `source` is `None` for every variant
 /// and the message is not printed twice.
-impl core::error::Error for CommunicationsDeviceError {}
+impl core::error::Error for AbstractControlModelError {}
 
 /// **A serial port on the abstract control model: its two interfaces and three endpoints.** Only
 /// [`find_abstract_control_model`] builds one, so every value describes interfaces a device sent,
@@ -197,11 +197,11 @@ pub struct AbstractControlModel {
     /// The data interface's number, as the union names it.
     pub data_interface: u8,
     /// The bulk `IN` endpoint's number and direction, with the reserved bits cleared.
-    pub bulk_in: u8,
+    pub bulk_in_endpoint: u8,
     /// The bulk `IN` endpoint's packet size in bytes, at least 1.
     pub bulk_in_maximum_packet_bytes: u16,
     /// The bulk `OUT` endpoint's number and direction, with the reserved bits cleared.
-    pub bulk_out: u8,
+    pub bulk_out_endpoint: u8,
     /// The bulk `OUT` endpoint's packet size in bytes, at least 1.
     pub bulk_out_maximum_packet_bytes: u16,
 }
@@ -270,14 +270,14 @@ impl Control {
     }
 
     /// The interface's data interface to look for, or the refusal of an incomplete interface.
-    fn finish(self) -> Result<Ready, CommunicationsDeviceError> {
+    fn finish(self) -> Result<Ready, AbstractControlModelError> {
         let interface = self.interface.number;
         let (Some(capabilities), Some(data_interface)) = (self.capabilities, self.data_interface)
         else {
-            return Err(CommunicationsDeviceError::NoFunctionalDescriptor { interface });
+            return Err(AbstractControlModelError::NoFunctionalDescriptor { interface });
         };
         let Some(notification) = self.notification else {
-            return Err(CommunicationsDeviceError::NoNotificationEndpoint { interface });
+            return Err(AbstractControlModelError::NoNotificationEndpoint { interface });
         };
         Ok(Ready {
             control: self.interface,
@@ -316,7 +316,7 @@ enum State {
 impl State {
     /// The state at the end of the interface the walk is inside, and that interface's refusal if
     /// it was incomplete.
-    fn leave(self) -> (State, Option<CommunicationsDeviceError>) {
+    fn leave(self) -> (State, Option<AbstractControlModelError>) {
         match self {
             State::Control(control) => match control.finish() {
                 Ok(ready) => (State::Waiting(ready), None),
@@ -324,7 +324,7 @@ impl State {
             },
             State::Data(ready, ..) => (
                 State::Outside,
-                Some(CommunicationsDeviceError::NoBulkEndpoint {
+                Some(AbstractControlModelError::NoBulkEndpoint {
                     interface: ready.data_interface,
                 }),
             ),
@@ -344,17 +344,17 @@ impl State {
 ///
 /// # Errors
 ///
-/// [`CommunicationsDeviceError::Descriptor`] for what [`ConfigurationWalk`] refuses; else the
-/// refusal of the last incomplete pair, or [`CommunicationsDeviceError::NoAbstractControlModel`].
+/// [`AbstractControlModelError::Descriptor`] for what [`ConfigurationWalk`] refuses; else the
+/// refusal of the last incomplete pair, or [`AbstractControlModelError::NoAbstractControlModel`].
 ///
 /// # Examples
 ///
 /// The layout of CDC 1.2 and PSTN 1.2, for a serial port that takes the line coding requests:
 /// ```
 /// use universal_serial_bus_host::communications_device::{
-///     CAPABILITY_LINE_CODING, CommunicationsDeviceError, find_abstract_control_model,
+///     AbstractControlModelError, CAPABILITY_LINE_CODING, find_abstract_control_model,
 /// };
-/// # fn main() -> Result<(), CommunicationsDeviceError> {
+/// # fn main() -> Result<(), AbstractControlModelError> {
 /// let configuration = [
 ///     9, 2, 67, 0, 2, 1, 0, 0x80, 50, // configuration 1, 67 bytes, two interfaces
 ///     9, 4, 0, 0, 1, 2, 2, 0, 0, // interface 0: communications, abstract control model
@@ -369,13 +369,13 @@ impl State {
 /// let serial = find_abstract_control_model(&configuration)?;
 /// let interfaces = (serial.control_interface, serial.data_interface, serial.capabilities);
 /// assert_eq!(interfaces, (0, 1, CAPABILITY_LINE_CODING));
-/// assert_eq!((serial.notification_endpoint, serial.bulk_in, serial.bulk_out), (0x82, 0x81, 0x01));
+/// assert_eq!((serial.notification_endpoint, serial.bulk_in_endpoint, serial.bulk_out_endpoint), (0x82, 0x81, 0x01));
 /// # Ok(())
 /// # }
 /// ```
 pub fn find_abstract_control_model(
     configuration: &[u8],
-) -> Result<AbstractControlModel, CommunicationsDeviceError> {
+) -> Result<AbstractControlModel, AbstractControlModelError> {
     let walk = ConfigurationWalk::new(configuration)?;
     let header = walk.header();
     let mut state = State::Outside;
@@ -389,7 +389,7 @@ pub fn find_abstract_control_model(
                 state = match left {
                     _ if is_serial_control(&interface) => {
                         if let State::Waiting(ready) = left {
-                            refusal = Some(CommunicationsDeviceError::NoDataInterface {
+                            refusal = Some(AbstractControlModelError::NoDataInterface {
                                 interface: ready.data_interface,
                             });
                         }
@@ -416,7 +416,10 @@ pub fn find_abstract_control_model(
                     control.read(bytes);
                 }
             }
-            WalkedDescriptor::Endpoint { endpoint, .. } => match &mut state {
+            WalkedDescriptor::Endpoint {
+                endpoint_descriptor: endpoint,
+                ..
+            } => match &mut state {
                 State::Control(control)
                     if is_usable(&endpoint, TransferType::Interrupt, Direction::DeviceToHost) =>
                 {
@@ -438,13 +441,13 @@ pub fn find_abstract_control_model(
     }
     let (left, incomplete) = state.leave();
     if let State::Waiting(ready) = left {
-        return Err(CommunicationsDeviceError::NoDataInterface {
+        return Err(AbstractControlModelError::NoDataInterface {
             interface: ready.data_interface,
         });
     }
     Err(incomplete
         .or(refusal)
-        .unwrap_or(CommunicationsDeviceError::NoAbstractControlModel))
+        .unwrap_or(AbstractControlModelError::NoAbstractControlModel))
 }
 
 /// The serial port of a complete pair.
@@ -463,9 +466,9 @@ fn serial_port(
         notification_maximum_packet_bytes: ready.notification.maximum_packet_bytes,
         notification_interval: ready.notification.interval,
         data_interface: ready.data_interface,
-        bulk_in: bulk_in.number_and_direction,
+        bulk_in_endpoint: bulk_in.number_and_direction,
         bulk_in_maximum_packet_bytes: bulk_in.maximum_packet_bytes,
-        bulk_out: bulk_out.number_and_direction,
+        bulk_out_endpoint: bulk_out.number_and_direction,
         bulk_out_maximum_packet_bytes: bulk_out.maximum_packet_bytes,
     }
 }
@@ -990,7 +993,7 @@ impl SerialState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use CommunicationsDeviceError::*;
+    use AbstractControlModelError::*;
 
     /// The layout of CDC 1.2 and PSTN 1.2 for a serial port: a communications interface with
     /// its four functional descriptors and notification endpoint, then the data interface with
@@ -1062,9 +1065,9 @@ mod tests {
                 notification_maximum_packet_bytes: 10,
                 notification_interval: 32,
                 data_interface: 1,
-                bulk_in: 0x81,
+                bulk_in_endpoint: 0x81,
                 bulk_in_maximum_packet_bytes: 512,
-                bulk_out: 0x02,
+                bulk_out_endpoint: 0x02,
                 bulk_out_maximum_packet_bytes: 512,
             }
         );
@@ -1097,7 +1100,10 @@ mod tests {
             ),
             (0x81, 16, 32)
         );
-        assert_eq!((serial.bulk_in, serial.bulk_out), (0x82, 0x02));
+        assert_eq!(
+            (serial.bulk_in_endpoint, serial.bulk_out_endpoint),
+            (0x82, 0x02)
+        );
         assert_eq!(
             (
                 serial.bulk_in_maximum_packet_bytes,
@@ -1537,11 +1543,11 @@ mod verification {
                 "a notification endpoint IN, never endpoint zero"
             );
             assert!(
-                serial.bulk_in & 0x80 != 0 && serial.bulk_in & 0x0f != 0,
+                serial.bulk_in_endpoint & 0x80 != 0 && serial.bulk_in_endpoint & 0x0f != 0,
                 "a bulk IN endpoint, never endpoint zero"
             );
             assert!(
-                serial.bulk_out & 0x80 == 0 && serial.bulk_out & 0x0f != 0,
+                serial.bulk_out_endpoint & 0x80 == 0 && serial.bulk_out_endpoint & 0x0f != 0,
                 "a bulk OUT endpoint, never endpoint zero"
             );
             assert!(

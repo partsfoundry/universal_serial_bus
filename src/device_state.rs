@@ -128,10 +128,10 @@ pub enum DeviceState {
         configuration: NonZeroU8,
     },
     /// Suspended after the bus fell quiet (USB 2.0 section 9.1.1.6). A device keeps its address
-    /// and configuration while suspended, and `from` is the state it returns to on resume.
+    /// and configuration while suspended, and `previous` is the state it returns to on resume.
     Suspended {
         /// The state the device was in when it suspended.
-        from: AwakeState,
+        previous: AwakeState,
     },
 }
 
@@ -302,11 +302,11 @@ impl DeviceState {
             DeviceEvent::SetBusAddress { bus_address } => self.set_bus_address(bus_address),
             DeviceEvent::SetConfiguration { value } => self.set_configuration(value),
             DeviceEvent::Suspend => match self.awake_state() {
-                Ok(from) => Ok(DeviceState::Suspended { from }),
+                Ok(previous) => Ok(DeviceState::Suspended { previous }),
                 Err(refusal) => Err(refusal),
             },
             DeviceEvent::Resume => match self {
-                DeviceState::Suspended { from } => Ok(DeviceState::awake(from)),
+                DeviceState::Suspended { previous } => Ok(DeviceState::awake(previous)),
                 DeviceState::Attached => Err(TransitionError::NotPowered),
                 _ => Err(TransitionError::NotSuspended),
             },
@@ -462,10 +462,10 @@ mod tests {
             DeviceState::from(awake[1]),
             DeviceState::from(awake[2]),
             DeviceState::from(awake[3]),
-            DeviceState::Suspended { from: awake[0] },
-            DeviceState::Suspended { from: awake[1] },
-            DeviceState::Suspended { from: awake[2] },
-            DeviceState::Suspended { from: awake[3] },
+            DeviceState::Suspended { previous: awake[0] },
+            DeviceState::Suspended { previous: awake[1] },
+            DeviceState::Suspended { previous: awake[2] },
+            DeviceState::Suspended { previous: awake[3] },
         ]
     }
 
@@ -505,7 +505,7 @@ mod tests {
             (
                 DeviceEvent::Suspend,
                 DeviceState::Suspended {
-                    from: AwakeState::Configured {
+                    previous: AwakeState::Configured {
                         bus_address: bus_address(7),
                         configuration: configuration(2),
                     },
@@ -574,12 +574,12 @@ mod tests {
     #[test]
     fn every_awake_state_suspends_and_resumes_to_itself() {
         for state in every_kind_of_state() {
-            let Ok(from) = state.awake_state() else {
+            let Ok(previous) = state.awake_state() else {
                 continue;
             };
             let suspended = state.transition(DeviceEvent::Suspend);
-            assert_eq!(suspended, Ok(DeviceState::Suspended { from }));
-            let suspended = DeviceState::Suspended { from };
+            assert_eq!(suspended, Ok(DeviceState::Suspended { previous }));
+            let suspended = DeviceState::Suspended { previous };
             assert_eq!(suspended.transition(DeviceEvent::Resume), Ok(state));
             assert_eq!(
                 suspended.transition(DeviceEvent::Reset),
@@ -601,7 +601,7 @@ mod tests {
             configuration: configuration(1),
         };
         let suspended = DeviceState::Suspended {
-            from: AwakeState::Default,
+            previous: AwakeState::Default,
         };
         let refused = [
             (
@@ -673,7 +673,7 @@ mod tests {
             configuration: configuration(1),
         };
         let suspended = DeviceState::Suspended {
-            from: AwakeState::Default,
+            previous: AwakeState::Default,
         };
         let refused = [
             (
@@ -856,7 +856,7 @@ mod verification {
         match kani::any::<u8>() {
             0 => DeviceState::Attached,
             1 => DeviceState::Suspended {
-                from: any_awake_state(),
+                previous: any_awake_state(),
             },
             _ => DeviceState::from(any_awake_state()),
         }
@@ -883,7 +883,7 @@ mod verification {
             state,
             DeviceState::Configured { .. }
                 | DeviceState::Suspended {
-                    from: AwakeState::Configured { .. }
+                    previous: AwakeState::Configured { .. }
                 }
         )
     }
@@ -948,13 +948,16 @@ mod verification {
                         || next
                             == state
                                 .awake_state()
-                                .map(|from| DeviceState::Suspended { from }),
+                                .map(|previous| DeviceState::Suspended { previous }),
                     "suspended from the state it left"
                 );
             }
             DeviceEvent::Resume => match state {
-                DeviceState::Suspended { from } => {
-                    assert!(next == Ok(DeviceState::from(from)), "to the state it left");
+                DeviceState::Suspended { previous } => {
+                    assert!(
+                        next == Ok(DeviceState::from(previous)),
+                        "to the state it left"
+                    );
                 }
                 _ => assert!(next.is_err(), "only a suspended device resumes"),
             },
