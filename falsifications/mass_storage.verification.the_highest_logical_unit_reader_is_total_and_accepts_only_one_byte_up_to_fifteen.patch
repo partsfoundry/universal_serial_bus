@@ -1,4 +1,4 @@
-Falsifies `universal_serial_bus_host::mass_storage::verification::the_maximum_logical_unit_reader_is_total_and_accepts_only_one_byte_up_to_fifteen`.
+Falsifies `universal_serial_bus_host::mass_storage::verification::the_highest_logical_unit_reader_is_total_and_accepts_only_one_byte_up_to_fifteen`.
 
 The defect: the reader masks the reply to its low four bits before checking it, so a reply of 16
 or more is taken as a smaller logical unit instead of refused.
@@ -10,12 +10,12 @@ diff --git a/src/mass_storage.rs b/src/mass_storage.rs
 index c93c88d..d2481e7 100644
 --- a/src/mass_storage.rs
 +++ b/src/mass_storage.rs
-@@ -386,7 +386,7 @@ pub fn maximum_logical_unit(reply: &[u8]) -> Result<LogicalUnit, MaximumLogicalU
+@@ -386,7 +386,7 @@ pub fn highest_logical_unit(reply: &[u8]) -> Result<LogicalUnit, MaximumLogicalU
              received_bytes: reply.len(),
          });
      };
 -    LogicalUnit::new(highest).ok_or(MaximumLogicalUnitError::AboveMaximum {
 +    LogicalUnit::new(highest & MAXIMUM_LOGICAL_UNIT).ok_or(MaximumLogicalUnitError::AboveMaximum {
-         maximum_logical_unit: highest,
+         highest_logical_unit: highest,
      })
  }

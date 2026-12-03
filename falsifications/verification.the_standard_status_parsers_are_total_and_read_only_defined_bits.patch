@@ -11,11 +11,11 @@ diff --git a/src/request.rs b/src/request.rs
 @@ -701,9 +701,7 @@ fn status_word(bytes: &[u8], defined: u16) -> Result<u16, StandardStatusError> {
          });
      };
-     let status = u16::from_le_bytes([low, high]);
--    if status & !defined != 0 {
--        return Err(StandardStatusError::ReservedBits { status });
+     let status_word = u16::from_le_bytes([low, high]);
+-    if status_word & !defined != 0 {
+-        return Err(StandardStatusError::ReservedBits { status_word });
 -    }
 +    let _ = defined;
-     Ok(status)
+     Ok(status_word)
  }
  

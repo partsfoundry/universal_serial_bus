@@ -671,7 +671,7 @@ pub enum StandardStatusError {
     #[non_exhaustive]
     ReservedBits {
         /// The status word as the device sent it.
-        status: u16,
+        status_word: u16,
     },
 }
 
@@ -683,8 +683,8 @@ impl core::fmt::Display for StandardStatusError {
                 f,
                 "status reply of {received_bytes} bytes is shorter than its two bytes"
             ),
-            Self::ReservedBits { status } => {
-                write!(f, "status reply sets reserved bits: {status:#06x}")
+            Self::ReservedBits { status_word } => {
+                write!(f, "status reply sets reserved bits: {status_word:#06x}")
             }
         }
     }
@@ -700,11 +700,11 @@ fn status_word(bytes: &[u8], defined: u16) -> Result<u16, StandardStatusError> {
             received_bytes: bytes.len(),
         });
     };
-    let status = u16::from_le_bytes([low, high]);
-    if status & !defined != 0 {
-        return Err(StandardStatusError::ReservedBits { status });
+    let status_word = u16::from_le_bytes([low, high]);
+    if status_word & !defined != 0 {
+        return Err(StandardStatusError::ReservedBits { status_word });
     }
-    Ok(status)
+    Ok(status_word)
 }
 
 /// **A device's status**, the reply to [`SetupPacket::get_device_status`] (USB 2.0 Figure 9-4).
@@ -991,7 +991,7 @@ mod tests {
     fn a_status_reply_is_read_or_refused() {
         for word in 0..=u16::MAX {
             let bytes = word.to_le_bytes();
-            let refused = StandardStatusError::ReservedBits { status: word };
+            let refused = StandardStatusError::ReservedBits { status_word: word };
             match DeviceStatus::parse(&bytes) {
                 Ok(status) => {
                     assert!(word <= 0x1f);
@@ -1023,7 +1023,10 @@ mod tests {
             "status reply of 1 bytes is shorter than its two bytes"
         );
         assert_eq!(
-            StandardStatusError::ReservedBits { status: 0x0100 }.to_string(),
+            StandardStatusError::ReservedBits {
+                status_word: 0x0100
+            }
+            .to_string(),
             "status reply sets reserved bits: 0x0100"
         );
     }

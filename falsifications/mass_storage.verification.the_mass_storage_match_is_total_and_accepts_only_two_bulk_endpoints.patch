@@ -11,11 +11,11 @@ diff --git a/src/mass_storage.rs b/src/mass_storage.rs
 index b9ebecf..fe04c50 100644
 --- a/src/mass_storage.rs
 +++ b/src/mass_storage.rs
-@@ -226,7 +226,6 @@
-             // walk is inside.
-             WalkedDescriptor::Endpoint { endpoint, .. }
-                 if endpoint.transfer_type() == TransferType::Bulk
--                    && endpoint.number() != 0
-                     && endpoint.maximum_packet_bytes != 0 =>
+@@ -277,7 +277,6 @@
+                 endpoint_descriptor: endpoint,
+                 ..
+             } if endpoint.transfer_type() == TransferType::Bulk
+-                && endpoint.number() != 0
+                 && endpoint.maximum_packet_bytes != 0 =>
              {
                  let Some(found) = candidate.as_mut() else {

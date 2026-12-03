@@ -215,8 +215,8 @@ pub fn find_boot_keyboard(configuration: &[u8]) -> Result<BootKeyboard, BootKeyb
             }
             // An interrupt `IN` endpoint, numbered above 0, of a boot keyboard interface.
             WalkedDescriptor::Endpoint {
-                interface,
-                endpoint,
+                interface_descriptor: interface,
+                endpoint_descriptor: endpoint,
                 ..
             } if is_boot_keyboard(&interface)
                 && endpoint.transfer_type() == TransferType::Interrupt

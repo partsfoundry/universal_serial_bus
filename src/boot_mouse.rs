@@ -35,13 +35,13 @@ pub const MINIMUM_REPORT_BYTES: usize = 3;
 
 /// Bit 0 of byte 0, button 1 (HID 1.11 Appendix B.2), the primary button: the left one on a mouse
 /// held in the right hand.
-pub const BUTTON_PRIMARY: u8 = 0x01;
+pub const BUTTON_1: u8 = 0x01;
 /// Bit 1 of byte 0, button 2 (HID 1.11 Appendix B.2), the secondary button: the right one on a
 /// mouse held in the right hand.
-pub const BUTTON_SECONDARY: u8 = 0x02;
+pub const BUTTON_2: u8 = 0x02;
 /// Bit 2 of byte 0, button 3 (HID 1.11 Appendix B.2), the tertiary button: the middle one, often
 /// the wheel pressed down.
-pub const BUTTON_TERTIARY: u8 = 0x04;
+pub const BUTTON_3: u8 = 0x04;
 
 /// **Why no boot mouse was found.** Each names the fact a person at the bench needs, because "the
 /// mouse does not move" is the report a driver would otherwise produce for all of them.
@@ -198,8 +198,8 @@ pub fn find_boot_mouse(configuration: &[u8]) -> Result<BootMouse, BootMouseError
             }
             // An interrupt `IN` endpoint, numbered above 0, of a boot mouse interface.
             WalkedDescriptor::Endpoint {
-                interface,
-                endpoint,
+                interface_descriptor: interface,
+                endpoint_descriptor: endpoint,
                 ..
             } if is_boot_mouse(&interface)
                 && endpoint.transfer_type() == TransferType::Interrupt
@@ -242,9 +242,9 @@ pub struct BootReport {
     /// Byte 0.
     buttons: u8,
     /// Byte 1, as a signed byte.
-    x: i8,
+    x_displacement: i8,
     /// Byte 2, as a signed byte.
-    y: i8,
+    y_displacement: i8,
 }
 
 impl BootReport {
@@ -261,16 +261,16 @@ impl BootReport {
     /// Two reports QEMU's `usb-mouse` sent a Linux guest: a move five to the right and three up,
     /// then the primary button pressed with no move.
     /// ```
-    /// use universal_serial_bus_host::boot_mouse::{BUTTON_PRIMARY, BootReport};
+    /// use universal_serial_bus_host::boot_mouse::{BUTTON_1, BootReport};
     ///
     /// # fn main() {
     /// #     assert!(example().is_some());
     /// # }
     /// # fn example() -> Option<()> {
     /// let moved = BootReport::parse(&[0x00, 0x05, 0xfd, 0x00])?;
-    /// assert_eq!((moved.buttons(), moved.x(), moved.y()), (0, 5, -3));
+    /// assert_eq!((moved.buttons(), moved.x_displacement(), moved.y_displacement()), (0, 5, -3));
     /// let pressed = BootReport::parse(&[0x01, 0x00, 0x00, 0x00])?;
-    /// assert!(pressed.is_pressed(BUTTON_PRIMARY));
+    /// assert!(pressed.is_pressed(BUTTON_1));
     /// assert_eq!(BootReport::parse(&[0x01, 0x00]), None);
     /// # Some(())
     /// # }
@@ -281,13 +281,13 @@ impl BootReport {
         }
         Some(BootReport {
             buttons: bytes[0],
-            x: i8::from_le_bytes([bytes[1]]),
-            y: i8::from_le_bytes([bytes[2]]),
+            x_displacement: i8::from_le_bytes([bytes[1]]),
+            y_displacement: i8::from_le_bytes([bytes[2]]),
         })
     }
 
-    /// Byte 0 as the device sent it: buttons 1, 2 and 3 in bits 0, 1 and 2 ([`BUTTON_PRIMARY`],
-    /// [`BUTTON_SECONDARY`], [`BUTTON_TERTIARY`]), and the device's own bits above them, which
+    /// Byte 0 as the device sent it: buttons 1, 2 and 3 in bits 0, 1 and 2 ([`BUTTON_1`],
+    /// [`BUTTON_2`], [`BUTTON_3`]), and the device's own bits above them, which
     /// most mice with more buttons use for those.
     ///
     /// # Examples
@@ -301,17 +301,17 @@ impl BootReport {
         self.buttons
     }
 
-    /// Whether every button `mask` names is held: [`BUTTON_PRIMARY`], [`BUTTON_SECONDARY`] and
-    /// [`BUTTON_TERTIARY`], alone or joined with `|`. An empty mask is always held.
+    /// Whether every button `mask` names is held: [`BUTTON_1`], [`BUTTON_2`] and
+    /// [`BUTTON_3`], alone or joined with `|`. An empty mask is always held.
     ///
     /// # Examples
     ///
     /// ```
-    /// use universal_serial_bus_host::boot_mouse::{BUTTON_PRIMARY, BUTTON_SECONDARY, BootReport};
+    /// use universal_serial_bus_host::boot_mouse::{BUTTON_1, BUTTON_2, BootReport};
     ///
     /// let report = BootReport::parse(&[0x02, 0, 0]);
-    /// assert_eq!(report.map(|r| r.is_pressed(BUTTON_SECONDARY)), Some(true));
-    /// assert_eq!(report.map(|r| r.is_pressed(BUTTON_PRIMARY | BUTTON_SECONDARY)), Some(false));
+    /// assert_eq!(report.map(|r| r.is_pressed(BUTTON_2)), Some(true));
+    /// assert_eq!(report.map(|r| r.is_pressed(BUTTON_1 | BUTTON_2)), Some(false));
     /// ```
     pub fn is_pressed(&self, mask: u8) -> bool {
         self.buttons & mask == mask
@@ -326,10 +326,10 @@ impl BootReport {
     /// ```
     /// use universal_serial_bus_host::boot_mouse::BootReport;
     ///
-    /// assert_eq!(BootReport::parse(&[0, 0x81, 0x7f]).map(|r| r.x()), Some(-127));
+    /// assert_eq!(BootReport::parse(&[0, 0x81, 0x7f]).map(|r| r.x_displacement()), Some(-127));
     /// ```
-    pub fn x(&self) -> i8 {
-        self.x
+    pub fn x_displacement(&self) -> i8 {
+        self.x_displacement
     }
 
     /// Byte 2: the move along Y since the last report, positive toward the user (down the
@@ -340,10 +340,10 @@ impl BootReport {
     /// ```
     /// use universal_serial_bus_host::boot_mouse::BootReport;
     ///
-    /// assert_eq!(BootReport::parse(&[0, 0x81, 0x7f]).map(|r| r.y()), Some(127));
+    /// assert_eq!(BootReport::parse(&[0, 0x81, 0x7f]).map(|r| r.y_displacement()), Some(127));
     /// ```
-    pub fn y(&self) -> i8 {
-        self.y
+    pub fn y_displacement(&self) -> i8 {
+        self.y_displacement
     }
 }
 
@@ -572,19 +572,19 @@ mod tests {
         let read: std::vec::Vec<(u8, i8, i8)> = QEMU_USB_MOUSE_REPORTS
             .iter()
             .map(|bytes| BootReport::parse(bytes).unwrap())
-            .map(|r| (r.buttons(), r.x(), r.y()))
+            .map(|r| (r.buttons(), r.x_displacement(), r.y_displacement()))
             .collect();
         assert_eq!(
             read,
             [
                 (0, 5, -3),
-                (BUTTON_PRIMARY, 0, 0),
+                (BUTTON_1, 0, 0),
                 (0, 0, 0),
                 (0, 0, 0), // the wheel is byte 3, the device's own
                 (0, 0, 0),
-                (BUTTON_SECONDARY, 0, 0),
-                (BUTTON_SECONDARY, -127, 127),
-                (BUTTON_SECONDARY, -1, 0),
+                (BUTTON_2, 0, 0),
+                (BUTTON_2, -127, 127),
+                (BUTTON_2, -1, 0),
             ]
         );
     }
@@ -594,28 +594,30 @@ mod tests {
         assert_eq!(BootReport::parse(&[]), None);
         assert_eq!(BootReport::parse(&[1, 2]), None);
         assert_eq!(
-            BootReport::parse(&[1, 2, 3]).map(|r| (r.buttons(), r.x(), r.y())),
+            BootReport::parse(&[1, 2, 3]).map(|r| (
+                r.buttons(),
+                r.x_displacement(),
+                r.y_displacement()
+            )),
             Some((1, 2, 3))
         );
         assert_eq!(
-            BootReport::parse(&[0x07, 0x80, 0xff, 0x01, 0x02]).map(|r| (r.x(), r.y())),
+            BootReport::parse(&[0x07, 0x80, 0xff, 0x01, 0x02])
+                .map(|r| (r.x_displacement(), r.y_displacement())),
             Some((-128, -1))
         );
     }
 
     #[test]
     fn a_button_is_pressed_only_when_every_bit_of_its_mask_is_set() {
-        let report = BootReport::parse(&[BUTTON_PRIMARY | BUTTON_TERTIARY, 0, 0]).unwrap();
-        assert!(report.is_pressed(BUTTON_PRIMARY));
-        assert!(report.is_pressed(BUTTON_TERTIARY));
-        assert!(report.is_pressed(BUTTON_PRIMARY | BUTTON_TERTIARY));
-        assert!(!report.is_pressed(BUTTON_SECONDARY));
-        assert!(!report.is_pressed(BUTTON_PRIMARY | BUTTON_SECONDARY));
+        let report = BootReport::parse(&[BUTTON_1 | BUTTON_3, 0, 0]).unwrap();
+        assert!(report.is_pressed(BUTTON_1));
+        assert!(report.is_pressed(BUTTON_3));
+        assert!(report.is_pressed(BUTTON_1 | BUTTON_3));
+        assert!(!report.is_pressed(BUTTON_2));
+        assert!(!report.is_pressed(BUTTON_1 | BUTTON_2));
         assert!(report.is_pressed(0));
-        assert_eq!(
-            (BUTTON_PRIMARY, BUTTON_SECONDARY, BUTTON_TERTIARY),
-            (1, 2, 4)
-        );
+        assert_eq!((BUTTON_1, BUTTON_2, BUTTON_3), (1, 2, 4));
     }
 }
 
@@ -664,8 +666,14 @@ mod verification {
         );
         if let Some(report) = parsed {
             assert!(report.buttons() == bytes[0], "byte 0 is the buttons");
-            assert!(report.x().to_le_bytes() == [bytes[1]], "byte 1 is X");
-            assert!(report.y().to_le_bytes() == [bytes[2]], "byte 2 is Y");
+            assert!(
+                report.x_displacement().to_le_bytes() == [bytes[1]],
+                "byte 1 is X"
+            );
+            assert!(
+                report.y_displacement().to_le_bytes() == [bytes[2]],
+                "byte 2 is Y"
+            );
         }
     }
 }
