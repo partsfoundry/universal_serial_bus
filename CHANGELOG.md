@@ -5,8 +5,8 @@ sentence beside it.
 
 ## Unreleased
 
-- `hub::set_hub_depth` and `SET_HUB_DEPTH`: the request a host sends a USB 3 hub before it can reach
-  a device behind it.
+- `hub::set_hub_depth` and `SET_HUB_DEPTH`: the request a host sends a Universal Serial Bus (USB) 3
+  hub before it can reach a device behind it.
 
 ## 0.1.0-pre.1
 
