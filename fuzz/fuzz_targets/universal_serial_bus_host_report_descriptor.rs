@@ -21,7 +21,11 @@ fuzz_target!(|data: &[u8]| {
         match read {
             Ok(item) => {
                 assert_eq!(item.offset, position);
-                let header_bytes = if item.item_type == ItemType::Long { 3 } else { 1 };
+                let header_bytes = if item.item_type == ItemType::Long {
+                    3
+                } else {
+                    1
+                };
                 position += header_bytes + item.data.len();
             }
             Err(_) => refused = true,
