@@ -762,15 +762,15 @@ fn status_words(
             received_bytes: bytes.len(),
         });
     }
-    let status = u16::from_le_bytes([bytes[0], bytes[1]]);
-    let change = u16::from_le_bytes([bytes[2], bytes[3]]);
-    if status & !defined_status != 0 || change & !defined_change != 0 {
+    let status_word = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let change_word = u16::from_le_bytes([bytes[2], bytes[3]]);
+    if status_word & !defined_status != 0 || change_word & !defined_change != 0 {
         return Err(StatusReplyError::ReservedBits {
-            status_word: status,
-            change_word: change,
+            status_word,
+            change_word,
         });
     }
-    Ok((status, change))
+    Ok((status_word, change_word))
 }
 
 /// **A change bit of a port** (USB 2.0 Table 11-22): each stays set until the host clears it with
@@ -845,8 +845,8 @@ impl PortStatus {
     ///
     /// # Errors
     ///
-    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_REPLY_BYTES`] bytes, and
-    /// [`StatusReplyError::ReservedBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_REPLY_BYTES`] bytes,
+    /// and [`StatusReplyError::ReservedBits`] when `wPortStatus` sets bit 5, 6, 7, 13, 14 or 15, or
     /// `wPortChange` sets a bit above 4.
     ///
     /// # Examples
@@ -1110,8 +1110,8 @@ impl HubStatus {
     ///
     /// # Errors
     ///
-    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_REPLY_BYTES`] bytes, and
-    /// [`StatusReplyError::ReservedBits`] when either word sets a bit above 1.
+    /// [`StatusReplyError::Truncated`] when `bytes` holds fewer than [`STATUS_REPLY_BYTES`] bytes,
+    /// and [`StatusReplyError::ReservedBits`] when either word sets a bit above 1.
     ///
     /// # Examples
     ///

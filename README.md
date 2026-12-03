@@ -39,8 +39,8 @@ USB 2.0 specification, which every device speaks:
   endpoint's packet size, then sends `SET_ADDRESS`, or takes the address a host controller that
   sends it itself reports (`note_bus_address_assigned`). At the new address it reads the whole
   device descriptor, the configuration header and the whole first configuration. If asked, it then
-  reads the language list and the manufacturer, product and serial number strings. `Enumeration` builds
-  each control transfer (`transfer`), checks each reply (`advance`), and ends in an
+  reads the language list and the manufacturer, product and serial number strings. `Enumeration`
+  builds each control transfer (`transfer`), checks each reply (`advance`), and ends in an
   `EnumeratedDevice` or an `EnumerationError` naming the step that failed. It performs no transfer
   and keeps no time; the caller's host controller driver carries the transfers and waits the
   intervals chapter 9 sets. The configuration it read is what each class module's match reads,

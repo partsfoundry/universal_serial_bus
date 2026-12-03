@@ -10,7 +10,8 @@
 //!    carries eight bytes in its first packet, and byte 7 is `bMaxPacketSize0`, the control
 //!    endpoint's real packet size.
 //! 2. `SET_ADDRESS`, still at address 0, or the host controller's own address step
-//!    ([`Enumeration::note_bus_address_assigned`]). The device answers at its new address from then on.
+//!    ([`Enumeration::note_bus_address_assigned`]). The device answers at its new address from then
+//!    on.
 //! 3. At the new address, read the whole device descriptor, then the configuration descriptor's
 //!    nine-byte header, which says how long the configuration is, then the whole configuration
 //!    at that length. If the caller asked for them, read the language list (string descriptor 0)

@@ -352,7 +352,7 @@ impl State {
 /// The layout of CDC 1.2 and PSTN 1.2, for a serial port that takes the line coding requests:
 /// ```
 /// use universal_serial_bus_host::communications_device::{
-///     CAPABILITY_LINE_CODING, AbstractControlModelError, find_abstract_control_model,
+///     AbstractControlModelError, CAPABILITY_LINE_CODING, find_abstract_control_model,
 /// };
 /// # fn main() -> Result<(), AbstractControlModelError> {
 /// let configuration = [
