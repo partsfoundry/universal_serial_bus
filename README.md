@@ -32,8 +32,7 @@ USB 2.0 specification, which every device speaks:
   default, address, configured and suspended. An event is power on or off, a reset, an
   acknowledged `SET_ADDRESS` or `SET_CONFIGURATION`, a suspend or a resume.
   `DeviceState::transition` takes the state and one `DeviceEvent` and answers the next state, or
-  a `TransitionError` for an event chapter 9 forbids or leaves unspecified in that state. Timing,
-  such as reset recovery, is the caller's.
+  a `TransitionError` for an event chapter 9 forbids or leaves unspecified in that state.
 - `enumeration` is the plan a host follows to enumerate any device, on a root port or behind a
   hub. It reads the first eight bytes of the device descriptor at address 0 for the control
   endpoint's packet size, then sends `SET_ADDRESS`, or takes the address a host controller that
@@ -43,10 +42,9 @@ USB 2.0 specification, which every device speaks:
   builds each control transfer (`transfer`), checks each reply (`advance`), and ends in an
   `EnumeratedDevice` or an `EnumerationError` naming the step that failed. It performs no transfer
   and keeps no time; the caller's host controller driver carries the transfers and waits the
-  intervals chapter 9 sets. The configuration it read is what each class module's match reads,
-  and a hub's port status gives the speed at which the plan begins for a device behind that hub.
+  intervals chapter 9 sets.
 
-Each device class is a module of its own. There are six today:
+Each device class is a module of its own:
 
 - `boot_keyboard`, a keyboard that speaks the Human Interface Device (HID) boot protocol. It finds
   the keyboard's interrupt endpoint, the direction `IN`, device to host, on the configuration walk
@@ -72,8 +70,7 @@ Each device class is a module of its own. There are six today:
   from a connection to a device the host can enumerate at address 0. It debounces the connection,
   resets the port, and waits for the reset to end and for the device to recover. It clears every
   change bit on the way, and gives the host a plan of requests and waits to carry out. Its refusals
-  are `HubError`, `StatusReplyError`, `StatusChangeBitmapError` and `PortConnectionError`. It names
-  the transaction translator fields a high-speed hub carries without driving the translator.
+  are `HubError`, `StatusReplyError`, `StatusChangeBitmapError` and `PortConnectionError`.
 - `mass_storage`, a storage device on the bulk-only transport. It finds the interface's bulk `IN`
   and bulk `OUT` endpoints on the configuration walk (`find_mass_storage`), reports the command set
   the device names, and refuses with its own error, `MassStorageError`. It builds the transport's
@@ -95,7 +92,8 @@ Each device class is a module of its own. There are six today:
   control model (ACM), such as a microcontroller's console. `find_abstract_control_model` finds its
   communications and data interfaces and their three endpoints, and refuses with
   `AbstractControlModelError`. It builds the four class requests, reads and writes the line coding
-  (`LineCoding`), and reads the `SERIAL_STATE` notification (`SerialState`).
+  (`LineCoding`), and reads the `SERIAL_STATE` notification (`SerialState`), from smaller packets
+  too (`SerialStateReassembler`).
 
 ## EXAMPLES
 
@@ -326,7 +324,9 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
   an over-current, without reporting it. It repowers, suspends and resumes no port. The
   specification sets no limit on the debounce or the reset, so the plan's limits are its own: ten
   debounce intervals, and the 500 milliseconds OpenBSD's `usbd_reset_port` gives a reset. The plan
-  resets a port without end when its connection changes during every reset.
+  resets a port without end when its connection changes during every reset. `PortStatus::parse`
+  refuses bit 5, the L1 sleep state of the Link Power Management addendum, so a host that puts a
+  port into L1 cannot read its status.
 - Boot protocol only: `find_boot_keyboard` finds a keyboard by its interface triple (class 3,
   subclass 1, protocol 1), parses no HID report descriptor (`human_interface_device` reads one), and
   refuses a device with no boot interface as `BootKeyboardError::NoBootKeyboard`.
@@ -352,13 +352,15 @@ ignores both. The weekly fuzz job runs every target for a bounded time.
 - Report layouts, not report values: `main_items` gives each field's size, count, usages and
   limits in order, and leaves it to the caller to add up the bit offsets within each report and to
   read values out of a report. It refuses a `Delimiter`, which offers alternative usages, and a
-  long item. It bounds what the specification leaves open: 16 nested collections and 4 saved
-  global states. A field may carry any number of usages. A usage range must name its minimum
-  first, end no lower than it starts and stay on one usage page; the parser refuses any other.
+  long item, and an item of a reserved type or tag, which OpenBSD's `hid.c` reads past. It bounds what the
+  specification leaves open: 16 nested collections and 4 saved global states. A field may carry
+  any number of usages. A usage range must name its minimum first, end no lower than it starts and
+  stay on one usage page; the parser refuses any other.
 - A serial port only: `find_abstract_control_model` takes class 2, subclass 2 and protocols 0 to
   6, with the header functional descriptor first and the data interface after the communications
   interface. It refuses network functions and vendor serial chips. Of the notifications, it reads
-  only `SERIAL_STATE`.
+  only `SERIAL_STATE`, and refuses one that sets a reserved bit, where Linux reads the bits it
+  knows.
 - The transport, not the commands: the crate builds and checks the wrappers around a command and
   reads no SCSI. Reset recovery and retries are the caller's.
 

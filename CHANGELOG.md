@@ -7,6 +7,15 @@ sentence beside it.
 
 - `hub::set_hub_depth` and `SET_HUB_DEPTH`: the request a host sends a Universal Serial Bus (USB) 3
   hub before it can reach a device behind it.
+- `communications_device::SerialStateReassembler` puts a `SERIAL_STATE` notification together
+  from the packets of a notification endpoint narrower than its ten bytes, which
+  `find_abstract_control_model` accepts and `SerialState::parse` cannot read in pieces.
+- `CommandStatusError::ResidueTooLarge` carries the status byte, so a caller can tell a passed
+  command from a failed one when a device miscounts its residue, as some do.
+- `DeviceState::assigned_bus_address` answers the assigned `BusAddress`, kept through a suspend,
+  and `u8::from` converts a `BusAddress` for `SetupPacket::set_bus_address`.
+- The README's BUGS names three refusals the crate keeps: a hub port status with the L1 bit set,
+  a report descriptor item of a reserved type or tag, and a serial state with a reserved bit set.
 
 ## 0.1.0-pre.1
 

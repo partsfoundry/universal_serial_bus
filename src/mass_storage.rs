@@ -643,6 +643,7 @@ impl CommandBlockWrapper {
         };
         if residue_bytes > self.data_transfer_bytes {
             return Err(CommandStatusError::ResidueTooLarge {
+                status: bytes[12],
                 residue_bytes,
                 data_transfer_bytes: self.data_transfer_bytes,
             });
@@ -746,8 +747,15 @@ pub enum CommandStatusError {
         status: u8,
     },
     /// A status of passed or failed whose residue exceeds the data the command asked for.
+    /// Section 6.3 makes the reply not meaningful, and some devices miscount the residue of a
+    /// command that did pass: Linux clamps such a residue to the transfer length and FreeBSD
+    /// truncates it. The variant carries the status, so a caller that does the same can tell a
+    /// passed command from a failed one.
     #[non_exhaustive]
     ResidueTooLarge {
+        /// The status byte, `bCSWStatus`: 0 for passed or 1 for failed.
+        #[doc(alias = "bCSWStatus")]
+        status: u8,
         /// The reply's residue.
         #[doc(alias = "dCSWDataResidue")]
         residue_bytes: u32,
@@ -776,11 +784,12 @@ impl core::fmt::Display for CommandStatusError {
                 write!(f, "a command status wrapper with undefined status {status}")
             }
             Self::ResidueTooLarge {
+                status,
                 residue_bytes,
                 data_transfer_bytes,
             } => write!(
                 f,
-                "a residue of {residue_bytes} bytes from a transfer of {data_transfer_bytes}"
+                "a residue of {residue_bytes} bytes from a transfer of {data_transfer_bytes}, status {status}"
             ),
         }
     }
@@ -1203,12 +1212,21 @@ mod tests {
         assert_eq!(
             wrapper.check_status(&reply),
             Err(CommandStatusError::ResidueTooLarge {
+                status: 1,
                 residue_bytes: 37,
                 data_transfer_bytes: 36
             })
         );
+        // The refusal keeps the status, so a passed command is told from a failed one.
         reply[12] = 0;
-        assert!(wrapper.check_status(&reply).is_err());
+        assert_eq!(
+            wrapper.check_status(&reply),
+            Err(CommandStatusError::ResidueTooLarge {
+                status: 0,
+                residue_bytes: 37,
+                data_transfer_bytes: 36
+            })
+        );
         // A phase error is taken whatever its residue says.
         reply[12] = 2;
         reply[11] = 0xff;
@@ -1260,11 +1278,12 @@ mod tests {
         );
         assert_eq!(
             CommandStatusError::ResidueTooLarge {
+                status: 0,
                 residue_bytes: 37,
                 data_transfer_bytes: 36
             }
             .to_string(),
-            "a residue of 37 bytes from a transfer of 36"
+            "a residue of 37 bytes from a transfer of 36, status 0"
         );
         assert_eq!(
             CommandBlockError::Empty.to_string(),
