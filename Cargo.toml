@@ -1,6 +1,6 @@
 [package]
 name = "universal_serial_bus_host"
-version = "0.1.0-pre.1"
+version = "0.1.0-pre.2"
 edition = "2024"
 rust-version = "1.85"
 description = "The host side of USB chapter 9 as pure computation: descriptors, the configuration walk, setup packets, device states and enumeration of any device, with boot keyboard, boot mouse, hub, mass storage, human interface device and serial port class modules, proven total with Kani"
