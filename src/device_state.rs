@@ -69,6 +69,14 @@ impl BusAddress {
     }
 }
 
+impl From<BusAddress> for u8 {
+    /// The address as [`BusAddress::get`] gives it, for a builder that takes a number, such as
+    /// [`SetupPacket::set_bus_address`](crate::request::SetupPacket::set_bus_address).
+    fn from(bus_address: BusAddress) -> u8 {
+        bus_address.get()
+    }
+}
+
 /// **A state in which the device is powered and awake**: the four states a suspended device
 /// returns to on resume (USB 2.0 section 9.1.1.6). [`DeviceState`] holds the same four, and
 /// [`DeviceState::Suspended`] holds one of these to say which it left.
@@ -315,7 +323,8 @@ impl DeviceState {
 
     /// **The address the device answers requests at**: 0 in default, the assigned address in
     /// address and configured, and `None` while it answers none (attached, powered and not yet
-    /// reset, or suspended).
+    /// reset, or suspended). It is a number because the default address 0 is not a
+    /// [`BusAddress`]; [`DeviceState::assigned_bus_address`] gives the typed address.
     ///
     /// # Examples
     ///
@@ -333,6 +342,35 @@ impl DeviceState {
             DeviceState::Addressed { bus_address }
             | DeviceState::Configured { bus_address, .. } => Some(bus_address.get()),
             DeviceState::Attached | DeviceState::Powered | DeviceState::Suspended { .. } => None,
+        }
+    }
+
+    /// **The address `SET_ADDRESS` assigned**, in address and configured, and also in suspended
+    /// when the device suspended from one of those, since a device keeps its address while
+    /// suspended (USB 2.0 section 9.1.1.6). `None` while the device has no assigned address:
+    /// attached, powered, default, or suspended from one of those.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use universal_serial_bus_host::device_state::{BusAddress, DeviceEvent, DeviceState};
+    ///
+    /// assert_eq!(DeviceState::Default.assigned_bus_address(), None);
+    /// let addressed = DeviceState::Default.transition(DeviceEvent::SetBusAddress { bus_address: 9 });
+    /// assert_eq!(addressed.map(DeviceState::assigned_bus_address), Ok(BusAddress::new(9)));
+    /// ```
+    pub const fn assigned_bus_address(self) -> Option<BusAddress> {
+        match self {
+            DeviceState::Addressed { bus_address }
+            | DeviceState::Configured { bus_address, .. }
+            | DeviceState::Suspended {
+                previous:
+                    AwakeState::Addressed { bus_address } | AwakeState::Configured { bus_address, .. },
+            } => Some(bus_address),
+            DeviceState::Attached
+            | DeviceState::Powered
+            | DeviceState::Default
+            | DeviceState::Suspended { .. } => None,
         }
     }
 
@@ -555,6 +593,43 @@ mod tests {
                 bus_address: bus_address(1)
             })
         );
+    }
+
+    /// The assigned address is the one `SET_ADDRESS` gave, kept through a suspend, and none
+    /// before it or at the default address.
+    #[test]
+    fn the_assigned_bus_address_is_typed_and_survives_a_suspend() {
+        let five = bus_address(5);
+        let configured = DeviceState::Configured {
+            bus_address: five,
+            configuration: configuration(1),
+        };
+        assert_eq!(configured.assigned_bus_address(), Some(five));
+        assert_eq!(
+            DeviceState::Addressed { bus_address: five }.assigned_bus_address(),
+            Some(five)
+        );
+        let suspended = configured.transition(DeviceEvent::Suspend).expect("awake");
+        assert_eq!(suspended.assigned_bus_address(), Some(five));
+        assert_eq!(suspended.bus_address(), None);
+        let suspended_addressed = DeviceState::Suspended {
+            previous: AwakeState::Addressed { bus_address: five },
+        };
+        assert_eq!(suspended_addressed.assigned_bus_address(), Some(five));
+        for state in [
+            DeviceState::Attached,
+            DeviceState::Powered,
+            DeviceState::Default,
+            DeviceState::Suspended {
+                previous: AwakeState::Default,
+            },
+            DeviceState::Suspended {
+                previous: AwakeState::Powered,
+            },
+        ] {
+            assert_eq!(state.assigned_bus_address(), None, "{state:?}");
+        }
+        assert_eq!(u8::from(five), 5);
     }
 
     /// `SET_CONFIGURATION` 0 keeps an addressed device in address (USB 2.0 section 9.4.7).

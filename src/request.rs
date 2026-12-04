@@ -289,7 +289,10 @@ impl SetupPacket {
 
     /// `SET_ADDRESS` to `bus_address` (USB 2.0 section 9.4.6), sent to the default address 0 while
     /// the device still answers there. It has no data stage. The device takes the new address only
-    /// after the status stage completes, so the next request goes to `bus_address`.
+    /// after the status stage completes, so the next request goes to `bus_address`. It takes a
+    /// number, not a [`BusAddress`](crate::device_state::BusAddress), because `SET_ADDRESS` 0
+    /// returns a device to the default address; a `BusAddress` converts with `u8::from` or
+    /// [`BusAddress::get`](crate::device_state::BusAddress::get).
     ///
     /// # Examples
     ///
