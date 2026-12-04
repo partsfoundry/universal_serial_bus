@@ -15,7 +15,8 @@
 //!   build the class requests of PSTN 1.2 section 6.3, and [`LineCoding`] is the seven bytes the
 //!   first two carry.
 //! - [`SerialState::parse`] reads the `SERIAL_STATE` notification of PSTN 1.2
-//!   section 6.5, which reports the carrier lines, a break and line errors.
+//!   section 6.5, which reports the carrier lines, a break and line errors, and
+//!   [`SerialStateReassembler`] puts one together from the packets of an endpoint narrower than it.
 //!
 //! The bytes on the data interface, the transfers themselves and the other subclasses of
 //! CDC 1.2 (Ethernet, network control, mobile broadband) are the caller's.
@@ -990,6 +991,103 @@ impl SerialState {
     }
 }
 
+/// How many bytes a notification's header holds: the eight bytes laid out as a setup packet's
+/// (CDC 1.2 section 6.3), whose last two, `wLength`, count the data after it.
+const NOTIFICATION_HEADER_BYTES: usize = 8;
+
+/// **A `SERIAL_STATE` put back together from the packets that carry it.** An interrupt `IN`
+/// endpoint narrower than ten bytes delivers the notification in pieces, eight bytes and then two
+/// on an endpoint of eight, and [`SerialState::parse`] reads only the whole of it.
+/// [`find_abstract_control_model`] accepts such an endpoint, so a caller feeds this reassembler
+/// each packet the endpoint delivers, in order, and it answers the state once the last piece
+/// arrives.
+///
+/// It reads the notification's length from `wLength` in the header, as Linux's `acm_ctrl_irq`
+/// does, so another notification (`NETWORK_CONNECTION`, `RESPONSE_AVAILABLE`) is passed over
+/// whole however many packets it takes. After any answer but `Ok(None)` it starts on a new
+/// notification.
+///
+/// # Examples
+///
+/// The notification of [`SerialState::parse`]'s example, on an endpoint of eight bytes:
+/// ```
+/// use universal_serial_bus_host::communications_device::{
+///     SerialStateError, SerialStateReassembler,
+/// };
+///
+/// # fn main() -> Result<(), SerialStateError> {
+/// let mut reassembler = SerialStateReassembler::new();
+/// assert_eq!(reassembler.push_packet(&[0xa1, 0x20, 0, 0, 0, 0, 2, 0])?, None);
+/// let Some(state) = reassembler.push_packet(&[0x03, 0])? else {
+///     unreachable!("the tenth byte completes the notification");
+/// };
+/// assert!(state.has_receive_carrier() && state.has_transmit_carrier());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SerialStateReassembler {
+    /// The first ten bytes of the notification in progress.
+    bytes: [u8; SERIAL_STATE_NOTIFICATION_BYTES],
+    /// How many bytes of it have arrived. Past ten only for a longer notification, whose bytes
+    /// past the tenth are counted and not kept.
+    received_bytes: usize,
+}
+
+impl SerialStateReassembler {
+    /// A reassembler waiting for the first packet of a notification.
+    pub const fn new() -> SerialStateReassembler {
+        SerialStateReassembler {
+            bytes: [0; SERIAL_STATE_NOTIFICATION_BYTES],
+            received_bytes: 0,
+        }
+    }
+
+    /// Take the next packet the notification endpoint delivered. `Ok(None)` while the
+    /// notification is incomplete, and the state once its last byte arrives.
+    ///
+    /// # Errors
+    ///
+    /// - [`SerialStateError::WrongLength`] when a packet runs past the end the header's `wLength`
+    ///   sets, or when a zero-length packet ends the transfer before that end. `received_bytes`
+    ///   counts the notification's bytes, this packet's included.
+    /// - [`SerialStateError::NotSerialState`] for a whole notification of another kind, or a
+    ///   `SERIAL_STATE` header whose `wLength` is not 2.
+    /// - [`SerialStateError::ReservedBits`] as [`SerialState::parse`] answers it.
+    pub fn push_packet(&mut self, packet: &[u8]) -> Result<Option<SerialState>, SerialStateError> {
+        let received_bytes = self.received_bytes.saturating_add(packet.len());
+        if packet.is_empty() {
+            *self = SerialStateReassembler::new();
+            return match received_bytes {
+                0 => Ok(None),
+                received_bytes => Err(SerialStateError::WrongLength { received_bytes }),
+            };
+        }
+        for (slot, &byte) in self.bytes.iter_mut().skip(self.received_bytes).zip(packet) {
+            *slot = byte;
+        }
+        if received_bytes < NOTIFICATION_HEADER_BYTES {
+            self.received_bytes = received_bytes;
+            return Ok(None);
+        }
+        let notification_bytes = NOTIFICATION_HEADER_BYTES
+            + usize::from(u16::from_le_bytes([self.bytes[6], self.bytes[7]]));
+        if received_bytes < notification_bytes {
+            self.received_bytes = received_bytes;
+            return Ok(None);
+        }
+        let bytes = self.bytes;
+        *self = SerialStateReassembler::new();
+        if received_bytes > notification_bytes {
+            return Err(SerialStateError::WrongLength { received_bytes });
+        }
+        if notification_bytes != SERIAL_STATE_NOTIFICATION_BYTES {
+            return Err(SerialStateError::NotSerialState);
+        }
+        SerialState::parse(&bytes).map(Some)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1421,6 +1519,106 @@ mod tests {
         assert_eq!(
             SerialState::parse(&notification),
             Err(ReservedBits { state: 0x100 })
+        );
+    }
+
+    /// Every packet of a notification fed in order, `packet_bytes` at a time.
+    fn reassemble(
+        notification: &[u8],
+        packet_bytes: usize,
+    ) -> Result<Option<SerialState>, SerialStateError> {
+        let mut reassembler = SerialStateReassembler::new();
+        let mut answer = Ok(None);
+        for (index, packet) in notification.chunks(packet_bytes).enumerate() {
+            assert_eq!(answer, Ok(None), "an answer before packet {index}");
+            answer = reassembler.push_packet(packet);
+        }
+        assert_eq!(reassembler, SerialStateReassembler::new(), "starts over");
+        answer
+    }
+
+    #[test]
+    fn the_reassembler_answers_a_state_split_at_any_width() {
+        let notification = [0xa1, 0x20, 0, 0, 3, 0, 2, 0, 0x41, 0];
+        let whole = SerialState::parse(&notification);
+        for packet_bytes in 1..=10 {
+            assert_eq!(
+                reassemble(&notification, packet_bytes),
+                whole.map(Some),
+                "packets of {packet_bytes}"
+            );
+        }
+        let mut reserved = notification;
+        reserved[9] = 1;
+        assert_eq!(
+            reassemble(&reserved, 8),
+            Err(SerialStateError::ReservedBits { state: 0x141 })
+        );
+    }
+
+    #[test]
+    fn the_reassembler_passes_over_other_notifications_whole() {
+        // RESPONSE_AVAILABLE: a header and no data, one packet on an endpoint of eight.
+        let response_available = [0xa1, 0x01, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            reassemble(&response_available, 8),
+            Err(SerialStateError::NotSerialState)
+        );
+        // A notification with sixteen bytes of data, three packets of eight: the bytes past the
+        // tenth are counted, not kept.
+        let mut long = [0u8; 24];
+        long[..8].copy_from_slice(&[0xa1, 0x2a, 0, 0, 0, 0, 16, 0]);
+        assert_eq!(reassemble(&long, 8), Err(SerialStateError::NotSerialState));
+        // A SERIAL_STATE header that claims three bytes of data.
+        let three = [0xa1, 0x20, 0, 0, 0, 0, 3, 0, 1, 0, 0];
+        assert_eq!(reassemble(&three, 8), Err(SerialStateError::NotSerialState));
+        // After each, the next notification reads from its own first byte.
+        let mut reassembler = SerialStateReassembler::new();
+        assert_eq!(
+            reassembler.push_packet(&response_available),
+            Err(SerialStateError::NotSerialState)
+        );
+        assert_eq!(
+            reassembler.push_packet(&[0xa1, 0x20, 0, 0, 0, 0, 2, 0]),
+            Ok(None)
+        );
+        assert!(
+            matches!(reassembler.push_packet(&[1, 0]), Ok(Some(state)) if state.has_receive_carrier())
+        );
+    }
+
+    #[test]
+    fn the_reassembler_refuses_a_packet_past_the_end_or_a_short_transfer() {
+        let mut reassembler = SerialStateReassembler::new();
+        assert_eq!(
+            reassembler.push_packet(&[0xa1, 0x20, 0, 0, 0, 0, 2, 0]),
+            Ok(None)
+        );
+        assert_eq!(
+            reassembler.push_packet(&[0, 0, 0, 0]),
+            Err(SerialStateError::WrongLength { received_bytes: 12 })
+        );
+        assert_eq!(reassembler, SerialStateReassembler::new());
+        // A zero-length packet ends the transfer: before the end it is a refusal, and between
+        // notifications it is nothing.
+        assert_eq!(reassembler.push_packet(&[]), Ok(None));
+        assert_eq!(reassembler.push_packet(&[0xa1, 0x20, 0, 0, 0]), Ok(None));
+        assert_eq!(
+            reassembler.push_packet(&[]),
+            Err(SerialStateError::WrongLength { received_bytes: 5 })
+        );
+        assert_eq!(reassembler, SerialStateReassembler::new());
+        assert_eq!(
+            reassembler.push_packet(&[0xa1, 0x20, 0, 0, 0, 0, 2, 0, 0]),
+            Ok(None)
+        );
+        assert_eq!(
+            reassembler.push_packet(&[]),
+            Err(SerialStateError::WrongLength { received_bytes: 9 })
+        );
+        assert_eq!(
+            SerialStateReassembler::default(),
+            SerialStateReassembler::new()
         );
     }
 
