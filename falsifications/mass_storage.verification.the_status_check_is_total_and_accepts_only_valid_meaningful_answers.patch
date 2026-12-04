@@ -8,15 +8,15 @@ passed and for status failed, which Kani describes with its placeholder message 
 formatted at run time.
 
 diff --git a/src/mass_storage.rs b/src/mass_storage.rs
-index c93c88d..6be88db 100644
+index 3f0a08a..c06bb97 100644
 --- a/src/mass_storage.rs
 +++ b/src/mass_storage.rs
-@@ -637,7 +637,7 @@ impl CommandBlockWrapper {
+@@ -641,7 +641,7 @@
              2 => return Ok(CommandStatus::PhaseError),
              status => return Err(CommandStatusError::UndefinedStatus { status }),
          };
 -        if residue_bytes > self.data_transfer_bytes {
 +        if residue_bytes > self.data_transfer_bytes.saturating_add(1) {
              return Err(CommandStatusError::ResidueTooLarge {
+                 status: bytes[12],
                  residue_bytes,
-                 data_transfer_bytes: self.data_transfer_bytes,
